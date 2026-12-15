@@ -311,6 +311,8 @@ def e26_edit(ctx):
         sc = shot["scene"]
         anims = [r for r in ctx.state["12_body_anim"] if r["scene"] == sc][0]["rigs"]
         env = [e for e in ctx.state["09_envs"] if e["scene"] == sc][0]
+        if not Path(env["blend"]).exists():
+            return Result(False, 0, error=f"missing env blend for scene {sc}: {env['blend']}")
         props = ctx.state["10_props"]
         vfx_effect = ""
         for v in vfx_list:
