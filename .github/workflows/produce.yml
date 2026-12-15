@@ -64,7 +64,11 @@ jobs:
             echo "BLENDER_BIN=$(command -v blender)" >> $GITHUB_ENV
           fi
 
-          "$BLENDER_BIN" --version | head -3 || /opt/blender/blender --version | head -3
+          if [ -x /opt/blender/blender ]; then
+            /opt/blender/blender --version | head -3
+          else
+            blender --version | head -3
+          fi
       - name: Cache Piper voices
         uses: actions/cache@v4
         with:
