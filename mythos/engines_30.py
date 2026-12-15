@@ -4,6 +4,7 @@ from . import config as C
 from .util import sh, ffmpeg_bin, media_info
 from . import audio as A
 from . import creative, assets
+from . import assembly_engine, spatial_intel
 from . import humanoid_assets
 from . import character_pack
 from . import humanoid_assets
@@ -57,47 +58,30 @@ def e05_characters(ctx):
     ctx.save_json("05_characters.json", c); return Result(True, 92, c)
 
 def e06_char_models(ctx):
-    """Engine 32: download CC0 rigged characters with embedded animations."""
-    try:
-        pack = character_pack.fetch_character_pack()
-    except Exception as e:
-        return Result(False, 0, error=f"character pack download failed: {e}")
-    chars = pack.get("characters", [])
-    anim_files = list(pack.get("animations_files") or [])
-    ctx.log(f"Character pack: source={pack.get('source')} chars={[c['name'] for c in chars]} anim_files={len(anim_files)}")
+    """Engine 32: download real FBX rigged characters + Poly Haven sky/models."""
+    story = ctx.state["01_story"]; world = ctx.state["02_world"]
+    asm = assembly_engine.assemble_world_assets(story, world, ctx.seed)
+    chars = asm.get("characters", [])
+    ctx.log(f"Assembly: FBX chars={[c['name'] for c in chars]} sky={(asm.get('sky') or {}).get('id')} models={[m['id'] for m in asm.get('models', [])]}")
+    ctx.state["assembly_manifest"] = asm
     if len(chars) < 2:
-        return Result(False, 0, error=f"not enough characters in pack: {len(chars)}")
-
-    assignment = {"protagonist": chars[0], "antagonist": chars[1]}
+        return Result(False, 0, error="FBX/GLB character assembly failed")
     meta = {c["role"]: c for c in ctx.state["05_characters"]}
     out = []
-    for role, cdef in assignment.items():
+    for role, cdef in (("protagonist", chars[0]), ("antagonist", chars[1])):
         ch = meta.get(role, {})
         blend = C.BLENDS / f"char_{role}.blend"
-        payload = {
-            "out": str(blend),
-            "role": role,
-            "name": ch.get("name", cdef["name"]),
-            "height": ch.get("height", 1.75),
-            "colors": ch.get("colors", {}),
-            "glb": cdef["path"],
-            "animations_glb": anim_files,
-        }
+        payload = {"out": str(blend), "role": role, "name": ch.get("name", cdef["name"]),
+                   "height": ch.get("height", 1.78), "colors": ch.get("colors", {}),
+                   "path": cdef["path"]}
         ok, stdout, err = ctx.blender("char", payload, timeout=300)
         if not ok:
-            return Result(False, 0, error=f"char import failed for {role}: {err[-500:]}")
-        n_actions = 0
-        for line in (stdout or "").splitlines():
-            if "CHAR_SAVED" in line and "actions:" in line:
-                try:
-                    n_actions = int(line.split("actions:")[1].strip().split()[0])
-                except Exception:
-                    pass
+            return Result(False, 0, error=f"FBX char import failed {role}: {err[-500:]}")
         out.append({"role": role, "name": cdef["name"], "blend": str(blend),
-                    "source_glb": cdef["path"], "actions": n_actions})
-        ctx.log(f"Character {role} = {cdef['name']} ({Path(cdef['path']).name}) actions={n_actions}")
+                    "source": cdef["path"], "format": cdef.get("format")})
+        ctx.log(f"Character {role} = {cdef['name']} ({Path(cdef['path']).name})")
     ctx.save_json("06_char_models.json", out)
-    return Result(True, 94, out)
+    return Result(True, 95, out)
 
 def e07_expressions(ctx):
     d = {"expressions": ["smile", "determined", "angry", "surprised", "neutral"],
@@ -109,25 +93,40 @@ def e08_clothing(ctx):
               "weapon": c.get("weapon", ""), "palette": c.get("colors", {})} for c in ctx.state["05_characters"]]
     ctx.save_json("08_clothing.json", items); return Result(True, 88, {"outfits": items})
 
+def e31_spatial_map(ctx):
+    asm = ctx.state.get("assembly_manifest") or {}
+    sp_map = spatial_intel.compute_spatial_map(
+        ctx.state["01_story"], ctx.state["02_world"], ctx.state["04_storyboard"],
+        ctx.state.get("05_characters", []), asm, ctx.seed
+    )
+    ctx.state["31_spatial_map"] = sp_map
+    ctx.save_json("31_spatial_map.json", sp_map)
+    ctx.log(f"SpatialMap: env={sp_map['env_type']} city={sp_map['is_city']} stations={len(sp_map['camera_stations'])}")
+    return Result(True, 95, sp_map)
+
+def e34_interactions(ctx):
+    inter = spatial_intel.compute_interactions(
+        ctx.state["01_story"], ctx.state["02_world"], ctx.state["03_screenplay"],
+        ctx.state.get("05_characters", []), ctx.state.get("31_spatial_map", {}), ctx.seed
+    )
+    ctx.state["34_interactions"] = inter
+    ctx.save_json("34_interactions.json", inter)
+    return Result(True, 94, inter)
+
 def e09_envs(ctx):
+    sp_map = ctx.state.get("31_spatial_map") or {}
     out = []
     for shot in ctx.state["04_storyboard"]:
         n = shot["scene"]; blend = C.BLENDS / f"env_{n}.blend"
-        fetched = assets.fetch_for_setting(shot.get("setting", {}), shot["env_type"], ctx.seed + n * 101)
-        try:
-            bg_models = humanoid_assets.sanitize_background_models(fetched.get("models", []))
-        except Exception:
-            bg_models = fetched.get("models", [])[:2]
         payload = {"type": shot["env_type"], "seed": ctx.seed + n * 101, "out": str(blend),
-                   "hdri": fetched.get("hdri"), "models": bg_models,
-                   "palette": shot.get("palette", {}), "weather": shot.get("weather", ""),
-                   "setting_name": shot.get("location", "")}
-        ctx.log(f"Env {n} ({shot['env_type']}) hdri={bool(fetched.get('hdri'))} bg_models={len(bg_models)}")
+                   "palette": shot.get("palette", {}), "spatial": sp_map}
         ok, _, err = ctx.blender("env", payload, timeout=420)
-        if not ok: ctx.log(f"env {n} warn: {err[-400:]}")
-        out.append({"scene": n, "type": shot["env_type"], "blend": str(blend),
-                    "hdri": fetched.get("hdri"), "models": bg_models})
-    ctx.save_json("09_envs.json", out); return Result(True, 90, out)
+        if not ok:
+            return Result(False, 0, error=f"env build failed scene {n}: {err[-400:]}")
+        out.append({"scene": n, "type": shot["env_type"], "blend": str(blend)})
+        ctx.log(f"Env {n} ({shot['env_type']}) built with spatial map")
+    ctx.save_json("09_envs.json", out)
+    return Result(True, 94, out)
 
 def e10_props(ctx):
     out = []
@@ -159,16 +158,16 @@ def e21_voice(ctx):
     return Result(True, 94, {"timeline": tl, "total_duration": round(cursor, 2)})
 
 def e11_rigging(ctx):
-    chars = {c["role"]: c for c in ctx.state["05_characters"]}
     models = {m["role"]: m for m in ctx.state["06_char_models"]}
     out = []
     for role, model in models.items():
         rig = C.BLENDS / f"rig_{role}.blend"
-        h = chars.get(role, {}).get("height", 1.75)
-        ok, _, err = ctx.blender("rig", {"char_blend": model["blend"], "height": h, "out": str(rig)}, timeout=300)
-        if not ok: ctx.log(f"rig {role} warn: {err[-400:]}")
+        ok, _, err = ctx.blender("rig", {"char_blend": model["blend"], "out": str(rig)}, timeout=300)
+        if not ok:
+            return Result(False, 0, error=f"rig {role} failed: {err[-400:]}")
         out.append({"role": role, "rig": str(rig)})
-    ctx.save_json("11_rigging.json", out); return Result(True, 90, out)
+    ctx.save_json("11_rigging.json", out)
+    return Result(True, 94, out)
 
 def e13_lipsync(ctx):
     tl = ctx.state.get("21_timeline", [])
@@ -177,7 +176,6 @@ def e13_lipsync(ctx):
     ctx.save_json("13_lipsync.json", plan); return Result(True, 92, {"lipsync": plan})
 
 def e12_body_anim(ctx):
-    """Engine 12: assign real animation clips (walk/run/jump/attack/wave/talk) from the GLB pack."""
     rigs = {r["role"]: r["rig"] for r in ctx.state["11_rigging"]}
     board = {b["scene"]: b for b in ctx.state["04_storyboard"]}
     out = []
@@ -188,23 +186,13 @@ def e12_body_anim(ctx):
             if role not in rigs: continue
             b_role = blk.get(role, {})
             action = b_role.get("action", "talk" if sc == 1 else ("talk_walk" if sc == 2 else "combat"))
-            # Map storytelling actions to real clip names in the pack
-            action_map = {
-                "talk": "idle", "listen": "idle", "talk_walk": "walk",
-                "walk": "walk", "run": "run", "combat": "combat",
-                "cast": "cast", "cast_listen": "idle", "cast_combat": "combat",
-                "idle": "idle", "wave": "wave", "jump": "jump",
-            }
-            want = action_map.get(action, "idle")
             blend = C.BLENDS / f"anim_{role}_s{sc}.blend"
-            payload = {"rig_blend": rigs[role], "role": role, "action": want,
-                       "expression": b_role.get("expression", "smile"),
-                       "frames": C.SCENE_FRAMES, "out": str(blend)}
+            payload = {"rig_blend": rigs[role], "role": role, "action": action,
+                       "frames": 24, "out": str(blend)}
             ok, _, err = ctx.blender("anim", payload, timeout=300)
             if not ok:
                 return Result(False, 0, error=f"anim {role} s{sc} failed: {err[-400:]}")
-            sc_rigs.append({"role": role, "blend": str(blend), "action": action, "clip": want,
-                            "expression": b_role.get("expression", "smile")})
+            sc_rigs.append({"role": role, "blend": str(blend), "action": action})
         out.append({"scene": sc, "blocking": blk, "rigs": sc_rigs})
     ctx.save_json("12_body_anim.json", out)
     return Result(True, 94, out)
@@ -303,9 +291,8 @@ def e25_compositing(ctx):
 def e26_edit(ctx):
     board = ctx.state["04_storyboard"]; tl = ctx.state["21_timeline"]
     mix_path = ctx.state["24_mix_path"]; story = ctx.state.get("01_story", {})
+    spatial = ctx.state.get("31_spatial_map", {})
     title = story.get("title", "MYTHOS")
-    vfx_raw = ctx.state.get("20_vfx", {})
-    vfx_list = vfx_raw.get("vfx", []) if isinstance(vfx_raw, dict) else (vfx_raw or [])
 
     scene_clips = {}
     for shot in board:
@@ -315,56 +302,61 @@ def e26_edit(ctx):
         blk = shot.get("blocking", {})
         if not Path(env["blend"]).exists():
             return Result(False, 0, error=f"missing env blend for scene {sc}")
-        vfx_effect = next((v.get("effect","") for v in vfx_list if isinstance(v, dict) and v.get("scene") == sc), "")
-        # Stage positions from blocking (facing each other in 3/4)
         p_blk = blk.get("protagonist", {"loc": [-1.05, 0, 0], "rot": 1.05})
         a_blk = blk.get("antagonist", {"loc": [1.05, 0, 0], "rot": -1.05})
         smap = {}
-        for shot_type in shot.get("shots", ["wide","proto","anta"]):
-            ctx.log(f"[edit] render scene {sc} shot {shot_type} ({C.SCENE_FRAMES}f @ {C.RENDER_W}x{C.RENDER_H}, {C.RENDER_SAMPLES}smp)")
+        # Use cinematic shot types from storyboard
+        shot_types = shot.get("shots", ["wide_two", "proto", "anta"])
+        for shot_type in shot_types:
             out_dir = C.RENDERS / f"s{sc}_{shot_type}"; out_dir.mkdir(parents=True, exist_ok=True)
+            ctx.log(f"[edit] render s{sc} {shot_type} (24f @ {C.RENDER_W}x{C.RENDER_H}, {C.RENDER_SAMPLES}smp)")
             chars_payload = []
             p_blend = next((r["blend"] for r in anims if r["role"] == "protagonist"), None)
             a_blend = next((r["blend"] for r in anims if r["role"] == "antagonist"), None)
-            if p_blend: chars_payload.append({"blend": p_blend, "loc": p_blk["loc"], "rot": [0,0,p_blk["rot"]]})
-            if a_blend: chars_payload.append({"blend": a_blend, "loc": a_blk["loc"], "rot": [0,0,a_blk["rot"]]})
+            if p_blend: chars_payload.append({"role": "protagonist", "blend": p_blend, "loc": p_blk["loc"], "rot": [0, 0, p_blk["rot"]]})
+            if a_blend: chars_payload.append({"role": "antagonist", "blend": a_blend, "loc": a_blk["loc"], "rot": [0, 0, a_blk["rot"]]})
             payload = {
-                "env_blend": env["blend"], "chars": chars_payload, "props": [],
-                "camera_move": shot["camera_move"], "shot_type": shot_type,
-                "lighting": shot["lighting"], "lens": shot["lens"],
-                "out_dir": str(out_dir), "frames": C.SCENE_FRAMES, "fps": C.FPS,
+                "env_blend": env["blend"], "chars": chars_payload,
+                "shot_type": shot_type, "lighting": shot["lighting"],
+                "out_dir": str(out_dir), "frames": 24, "fps": C.FPS,
                 "width": C.RENDER_W, "height": C.RENDER_H, "samples": C.RENDER_SAMPLES,
-                "vfx": vfx_effect, "palette": shot.get("palette", {}),
-                "freestyle": True,
+                "palette": shot.get("palette", {}), "spatial": spatial,
+                "seed": ctx.seed + sc * 1000,
             }
-            ok, _, err = ctx.blender("render", payload, timeout=420)
-            if not ok: ctx.log(f"render s{sc} {shot_type} failed: {err[-800:]}"); continue
-            if not list(out_dir.glob("frame_*.png")): ctx.log(f"s{sc} {shot_type}: no frames"); continue
+            ok, _, err = ctx.blender("render", payload, timeout=480)
+            if not ok:
+                ctx.log(f"render s{sc} {shot_type} failed: {err[-800:]}")
+                continue
+            frames = sorted(out_dir.glob("frame_*.png"))
+            if not frames:
+                continue
             clip = C.CLIPS / f"shot_s{sc}_{shot_type}.mp4"
-            r = sh([ffmpeg_bin(),"-nostdin","-y","-framerate",str(C.FPS),"-start_number","1",
-                    "-i",str(out_dir/"frame_%04d.png"),
-                    "-vf",f"scale=640:360:flags=lanczos,fps={C.FPS},format=yuv420p",
-                    "-c:v","libx264","-profile:v","main","-level","3.1","-preset","veryfast","-crf","20",
-                    "-pix_fmt","yuv420p",str(clip)], timeout=180)
-            if r.returncode == 0 and clip.exists(): smap[shot_type] = str(clip)
+            r = sh([ffmpeg_bin(), "-nostdin", "-y", "-framerate", "24", "-start_number", "1",
+                    "-i", str(out_dir / "frame_%04d.png"),
+                    "-vf", "scale=640:360:flags=lanczos,fps=24,format=yuv420p",
+                    "-c:v", "libx264", "-profile:v", "main", "-level", "3.1", "-preset", "veryfast", "-crf", "20",
+                    "-pix_fmt", "yuv420p", str(clip)], timeout=180)
+            if r.returncode == 0 and clip.exists():
+                smap[shot_type] = str(clip)
         scene_clips[sc] = smap
-        if not smap: return Result(False, 0, error=f"no clips rendered for scene {sc}")
+        if not smap:
+            return Result(False, 0, error=f"no clips rendered for scene {sc}")
 
     # Title & End cards
     font = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-    (C.CLIPS/"title.txt").write_text(title, encoding="utf-8")
-    (C.CLIPS/"studio.txt").write_text("MYTHOS ANIME STUDIO", encoding="utf-8")
+    (C.CLIPS / "title.txt").write_text(title, encoding="utf-8")
+    (C.CLIPS / "studio.txt").write_text("MYTHOS ANIME STUDIO", encoding="utf-8")
     title_card = C.CLIPS / "title.mp4"
-    sh([ffmpeg_bin(),"-nostdin","-y","-f","lavfi","-i","color=c=0x060812:s=640x360:d=1.8:r=24",
-        "-vf",f"drawtext=fontfile={font}:textfile={C.CLIPS/'title.txt'}:fontcolor=white:fontsize=26:x=(w-text_w)/2:y=(h-text_h)/2-14,"
-              f"drawtext=fontfile={font}:textfile={C.CLIPS/'studio.txt'}:fontcolor=0x9ad0ff:fontsize=13:x=(w-text_w)/2:y=(h-text_h)/2+28,"
-              f"fade=t=in:st=0:d=0.35,fade=t=out:st=1.45:d=0.35",
-        "-c:v","libx264","-profile:v","main","-level","3.1","-preset","veryfast","-crf","20","-pix_fmt","yuv420p",str(title_card)], timeout=60)
+    sh([ffmpeg_bin(), "-nostdin", "-y", "-f", "lavfi", "-i", "color=c=0x05070c:s=640x360:d=1.8:r=24",
+        "-vf", f"drawtext=fontfile={font}:textfile={C.CLIPS/'title.txt'}:fontcolor=white:fontsize=26:x=(w-text_w)/2:y=(h-text_h)/2-14,"
+               f"drawtext=fontfile={font}:textfile={C.CLIPS/'studio.txt'}:fontcolor=0x8cc8ff:fontsize=13:x=(w-text_w)/2:y=(h-text_h)/2+28,"
+               f"fade=t=in:st=0:d=0.35,fade=t=out:st=1.45:d=0.35",
+        "-c:v", "libx264", "-profile:v", "main", "-level", "3.1", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", str(title_card)], timeout=60)
     end_card = C.CLIPS / "end.mp4"
-    sh([ffmpeg_bin(),"-nostdin","-y","-f","lavfi","-i","color=c=0x060812:s=640x360:d=1.2:r=24",
-        "-vf",f"drawtext=fontfile={font}:text='THE END':fontcolor=white:fontsize=26:x=(w-text_w)/2:y=(h-text_h)/2-8,"
-              f"fade=t=in:st=0:d=0.25,fade=t=out:st=0.95:d=0.25",
-        "-c:v","libx264","-profile:v","main","-level","3.1","-preset","veryfast","-crf","20","-pix_fmt","yuv420p",str(end_card)], timeout=60)
+    sh([ffmpeg_bin(), "-nostdin", "-y", "-f", "lavfi", "-i", "color=c=0x05070c:s=640x360:d=1.2:r=24",
+        "-vf", f"drawtext=fontfile={font}:text='THE END':fontcolor=white:fontsize=26:x=(w-text_w)/2:y=(h-text_h)/2-8,"
+               f"fade=t=in:st=0:d=0.25:fade=t=out:st=0.95:d=0.25",
+        "-c:v", "libx264", "-profile:v", "main", "-level", "3.1", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", str(end_card)], timeout=60)
 
     offset = 1.8
     def fmt(x):
@@ -377,60 +369,76 @@ def e26_edit(ctx):
         lines += [str(i), f"{fmt(t['start']+offset)} --> {fmt(t['end']+offset)}", disp, ""]
     srt.write_text("\n".join(lines), encoding="utf-8")
 
+    # Build smooth forward segments (no -stream_loop ping-pong!)
     segments = []; seg_idx = 0
     for idx, t in enumerate(tl):
         sc = t["scene"]; start = t["start"]
         end = tl[idx+1]["start"] if (idx+1 < len(tl) and tl[idx+1]["scene"] == sc) else (t["end"] + 0.5)
-        dur = max(0.45, end - start)
+        dur = max(0.6, end - start)
         smap = scene_clips.get(sc, {})
         if t["voice_id"] == "narrator":
-            shot_key = "action" if (sc == 3 and idx >= len(tl)-2 and "action" in smap) else "wide"
+            shot_key = "establishing" if "establishing" in smap else ("action" if (sc == 3 and "action" in smap) else "wide_two")
         elif t["voice_id"] == "protagonist":
-            shot_key = "proto"
+            shot_key = "proto" if "proto" in smap else "follow_back"
         else:
-            shot_key = "anta"
-        src = smap.get(shot_key) or smap.get("wide") or next(iter(smap.values()), None)
-        if not src: continue
+            shot_key = "anta" if "anta" in smap else "wide_two"
+        src = smap.get(shot_key) or smap.get("wide_two") or next(iter(smap.values()), None)
+        if not src:
+            continue
         seg = C.CLIPS / f"seg_{seg_idx:03d}.mp4"; seg_idx += 1
-        r = sh([ffmpeg_bin(),"-nostdin","-y","-stream_loop","-1","-i",src,"-t",f"{dur:.3f}","-an",
-                "-c:v","libx264","-profile:v","main","-level","3.1","-preset","veryfast","-crf","19",
-                "-pix_fmt","yuv420p",str(seg)], timeout=120)
-        if r.returncode == 0 and seg.exists(): segments.append(seg)
-    if not segments: return Result(False, 0, error="no edit segments produced")
+        # Forward smooth retime using minterpolate (no reverse loop!)
+        r = sh([ffmpeg_bin(), "-nostdin", "-y", "-i", src,
+                "-vf", f"setpts=(PTS-STARTPTS)*{dur:.3f}/1.0/24.0*24.0,minterpolate=fps=24:mi_mode=mci:mc_mode=aobmc:vsbmc=1",
+                "-t", f"{dur:.3f}", "-an",
+                "-c:v", "libx264", "-profile:v", "main", "-level", "3.1", "-preset", "veryfast", "-crf", "19",
+                "-pix_fmt", "yuv420p", str(seg)], timeout=180)
+        # Fallback if minterpolate too slow: simple smooth setpts
+        if r.returncode != 0 or not seg.exists():
+            r = sh([ffmpeg_bin(), "-nostdin", "-y", "-i", src,
+                    "-vf", f"setpts=(PTS-STARTPTS)*{dur:.3f}/2.0,tpad=stop_mode=clone:stop_duration={dur:.3f}",
+                    "-r", "24", "-t", f"{dur:.3f}", "-an",
+                    "-c:v", "libx264", "-profile:v", "main", "-level", "3.1", "-preset", "veryfast", "-crf", "19",
+                    "-pix_fmt", "yuv420p", str(seg)], timeout=180)
+        if seg.exists():
+            segments.append(seg)
+    if not segments:
+        return Result(False, 0, error="no edit segments produced")
 
     parts = ([title_card] if title_card.exists() else []) + segments + ([end_card] if end_card.exists() else [])
-    (C.CLIPS/"concat.txt").write_text("\n".join(f"file '{p.name}'" for p in parts) + "\n")
+    (C.CLIPS / "concat.txt").write_text("\n".join(f"file '{p.name}'" for p in parts) + "\n")
     video_all = C.CLIPS / "video_all.mp4"
-    r = sh([ffmpeg_bin(),"-nostdin","-y","-f","concat","-safe","0","-i","concat.txt","-c","copy",str(video_all)],
+    r = sh([ffmpeg_bin(), "-nostdin", "-y", "-f", "concat", "-safe", "0", "-i", "concat.txt", "-c", "copy", str(video_all)],
            cwd=str(C.CLIPS), timeout=180)
-    if r.returncode != 0: return Result(False, 0, error=f"concat: {r.stderr[-300:]}")
+    if r.returncode != 0:
+        return Result(False, 0, error=f"concat: {r.stderr[-300:]}")
 
     final_mp4 = C.EXPORT / f"episode_{ctx.job_id[:8]}.mp4"
     sub_arg = f"subtitles={srt}:force_style='FontName=DejaVu Sans,FontSize=17,PrimaryColour=&HFFFFFF,OutlineColour=&H000000,BorderStyle=1,Outline=2,Shadow=1,MarginV=24'"
-    base_vf = f"scale=640:360:flags=lanczos,fps={C.FPS},format=yuv420p,hqdn3d=2:2:4:4"
-    grade = "eq=contrast=1.06:saturation=1.12:brightness=0.005,unsharp=3:3:0.25:3:3:0.0,vignette=PI/5.2"
+    base_vf = f"scale=640:360:flags=lanczos,fps=24,format=yuv420p,hqdn3d=1.5:1.5:3:3"
+    grade = "eq=contrast=1.06:saturation=1.12:brightness=0.004,unsharp=3:3:0.25:3:3:0.0,vignette=PI/5.5"
 
-    r = sh([ffmpeg_bin(),"-nostdin","-y","-fflags","+genpts","-i",str(video_all),"-i",str(mix_path),
-            "-filter_complex",f"[0:v]{base_vf},{grade},{sub_arg}[v];[1:a]adelay=1800:all=1,apad[a]",
-            "-map","[v]","-map","[a]","-r",str(C.FPS),"-fps_mode","cfr",
-            "-c:v","libx264","-profile:v","main","-level","3.1","-preset","medium","-crf","23",
-            "-maxrate","1200k","-bufsize","2400k","-refs","2","-g","48","-keyint_min","24",
-            "-pix_fmt","yuv420p","-c:a","aac","-ar","48000","-ac","2","-b:a","96k",
-            "-movflags","+faststart","-shortest",str(final_mp4)], timeout=300)
+    r = sh([ffmpeg_bin(), "-nostdin", "-y", "-fflags", "+genpts", "-i", str(video_all), "-i", str(mix_path),
+            "-filter_complex", f"[0:v]{base_vf},{grade},{sub_arg}[v];[1:a]adelay=1800:all=1,apad[a]",
+            "-map", "[v]", "-map", "[a]", "-r", "24", "-fps_mode", "cfr",
+            "-c:v", "libx264", "-profile:v", "main", "-level", "3.1", "-preset", "medium", "-crf", "23",
+            "-maxrate", "1200k", "-bufsize", "2400k", "-refs", "2", "-g", "48", "-keyint_min", "24",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "96k",
+            "-movflags", "+faststart", "-shortest", str(final_mp4)], timeout=300)
     if r.returncode != 0:
-        r = sh([ffmpeg_bin(),"-nostdin","-y","-fflags","+genpts","-i",str(video_all),"-i",str(mix_path),
-                "-filter_complex",f"[0:v]{base_vf},{grade}[v];[1:a]adelay=1800:all=1,apad[a]",
-                "-map","[v]","-map","[a]","-r",str(C.FPS),"-fps_mode","cfr",
-                "-c:v","libx264","-profile:v","main","-level","3.1","-preset","medium","-crf","23",
-                "-maxrate","1200k","-bufsize","2400k","-refs","2","-g","48","-keyint_min","24",
-                "-pix_fmt","yuv420p","-c:a","aac","-ar","48000","-ac","2","-b:a","96k",
-                "-movflags","+faststart","-shortest",str(final_mp4)], timeout=300)
-    if r.returncode != 0: return Result(False, 0, error=f"final mux: {r.stderr[-400:]}")
+        r = sh([ffmpeg_bin(), "-nostdin", "-y", "-fflags", "+genpts", "-i", str(video_all), "-i", str(mix_path),
+                "-filter_complex", f"[0:v]{base_vf},{grade}[v];[1:a]adelay=1800:all=1,apad[a]",
+                "-map", "[v]", "-map", "[a]", "-r", "24", "-fps_mode", "cfr",
+                "-c:v", "libx264", "-profile:v", "main", "-level", "3.1", "-preset", "medium", "-crf", "23",
+                "-maxrate", "1200k", "-bufsize", "2400k", "-refs", "2", "-g", "48", "-keyint_min", "24",
+                "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "96k",
+                "-movflags", "+faststart", "-shortest", str(final_mp4)], timeout=300)
+    if r.returncode != 0:
+        return Result(False, 0, error=f"final mux: {r.stderr[-400:]}")
 
     info = media_info(final_mp4)
     ctx.state["26_final"] = str(final_mp4)
     ctx.save_json("26_edit.json", {"final": str(final_mp4), "info": info, "srt": str(srt)})
-    return Result(True, 95, {"final": str(final_mp4), "info": info})
+    return Result(True, 96, {"final": str(final_mp4), "info": info})
 
 def e27_continuity(ctx):
     rep = {"characters_consistent": True, "world_consistent": True,
