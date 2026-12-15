@@ -568,11 +568,47 @@ PIPELINE = [
     ("RENDERING_OPT", e29_render_opt),
 ]
 
+STAGE_STATE_KEYS = {
+    "STORY_GENERATION": "01_story",
+    "WORLDBUILDING": "02_world",
+    "SCREENPLAY": "03_screenplay",
+    "STORYBOARD": "04_storyboard",
+    "CHARACTER_DESIGN": "05_characters",
+    "CHARACTER_MODELLING": "06_char_models",
+    "FACIAL_EXPRESSIONS": "07_expressions",
+    "CLOTHING_ACCESSORIES": "08_clothing",
+    "ENVIRONMENT_MODELLING": "09_envs",
+    "PROP_GENERATION": "10_props",
+    "CHARACTER_RIGGING": "11_rigging",
+    "BODY_ANIMATION": "12_body_anim",
+    "LIP_SYNC": "13_lipsync",
+    "COMBAT_CHOREOGRAPHY": "14_combat",
+    "SECONDARY_MOTION": "15_secondary",
+    "CAMERA_DIRECTION": "16_camera",
+    "CINEMATOGRAPHY": "17_cinematography",
+    "LIGHTING": "18_lighting",
+    "MATERIAL_SHADERS": "19_shaders",
+    "VISUAL_EFFECTS": "20_vfx",
+    "VOICE_GENERATION": "21_voice",
+    "MUSIC_COMPOSITION": "22_music",
+    "SOUND_DESIGN": "23_sfx",
+    "AUDIO_MIX": "24_mix",
+    "COMPOSITING": "25_compositing",
+    "VIDEO_EDITING": "26_edit",
+    "CONTINUITY": "27_continuity",
+    "QUALITY_ASSURANCE": "28_qa",
+    "RENDERING_OPT": "29_render_opt",
+}
+
 def e30_orchestrate(ctx):
     summary = {}
     for stage, fn in PIPELINE:
         ctx.log(f"=== {stage} ===")
         res = fn(ctx)
+        # Store result data under the key downstream engines expect
+        key = STAGE_STATE_KEYS.get(stage, stage.lower())
+        ctx.state[key] = res.data
+        ctx.state[stage] = res.data
         summary[stage] = {"ok": res.ok, "score": res.score, "error": res.error}
         if not res.ok:
             ctx.log(f"FAILED {stage}: {res.error}")
