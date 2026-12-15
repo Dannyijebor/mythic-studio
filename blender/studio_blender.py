@@ -448,20 +448,29 @@ def render_scene():
     sc.render.image_settings.file_format = "PNG"
     sc.render.filepath = os.path.join(CFG["out_dir"], "frame_")
 
-    # Anime flat color + ink outlines
-    try: sc.view_settings.view_transform = "Standard"
-    except: pass
-    sc.render.use_freestyle = True
-    vl = bpy.context.view_layer
-    if len(vl.freestyle_settings.linesets) == 0:
-        ls = vl.freestyle_settings.linesets.new("InkLine")
-    else:
-        ls = vl.freestyle_settings.linesets[0]
-    ls.select_silhouette = True
-    ls.select_border = True
-    ls.select_crease = True
-    ls.linestyle.color = (0.0, 0.0, 0.0)
-    ls.linestyle.thickness = 1.6
+    # Anime flat color + ink outlines (safely guarded for Blender 4.2)
+    try:
+        sc.view_settings.view_transform = "Standard"
+    except Exception:
+        pass
+    try:
+        sc.render.use_freestyle = True
+        vl = bpy.context.view_layer
+        vl.use_freestyle = True
+        if len(vl.freestyle_settings.linesets) == 0:
+            ls = vl.freestyle_settings.linesets.new("InkLine")
+        else:
+            ls = vl.freestyle_settings.linesets[0]
+        if getattr(ls, "linestyle", None) is None:
+            ls.linestyle = bpy.data.linestyles.new("InkStyle")
+        ls.select_silhouette = True
+        ls.select_border = True
+        ls.select_crease = True
+        ls.linestyle.color = (0.0, 0.0, 0.0)
+        ls.linestyle.thickness = 1.6
+    except Exception as e:
+        print("FREESTYLE_WARN:", e)
+        sc.render.use_freestyle = False
 
     bpy.ops.render.render(animation=True)
     print("RENDER_DONE", CFG["out_dir"], shot_type)

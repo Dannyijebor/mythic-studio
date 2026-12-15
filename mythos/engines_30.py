@@ -465,7 +465,7 @@ def e26_edit(ctx):
             }
             ok, stdout, err = ctx.blender("render", payload, timeout=900)
             if not ok:
-                ctx.log(f"render s{sc} {shot_type} failed: {err[-160:]}")
+                ctx.log(f"render s{sc} {shot_type} failed: {err[-800:]}")
                 continue
             frames = sorted(out_dir.glob("frame_*.png"))
             if not frames:

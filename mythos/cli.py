@@ -1,4 +1,4 @@
-import argparse, uuid, os, json
+import argparse, uuid, os, json, sys
 from .context import Context
 from .engines_30 import e30_orchestrate
 
@@ -12,6 +12,7 @@ def main():
     ctx = Context(str(uuid.uuid4()), a.title, a.profile, seed)
     res = e30_orchestrate(ctx)
     print(json.dumps({"ok": res.ok, "score": res.score, "data": res.data}, indent=2, default=str))
+    sys.exit(0 if res.ok else 1)
 
 if __name__ == "__main__":
     main()
