@@ -33,13 +33,38 @@ jobs:
             ffmpeg espeak-ng fonts-dejavu-core wget xz-utils \
             libgl1 libegl1 libxrender1 libxxf86vm1 libxfixes3 \
             libxi6 libxkbcommon0 libsm6 libice6
-      - name: Install Blender 4.2 LTS
+      - name: Install Blender
         run: |
-          wget -q https://download.blender.org/release/Blender4.2/blender-4.2.3-linux-x64.tar.xz
-          tar -xf blender-4.2.3-linux-x64.tar.xz
-          sudo mv blender-4.2.3-linux-x64 /opt/blender
-          echo "BLENDER_BIN=/opt/blender/blender" >> $GITHUB_ENV
-          /opt/blender/blender --version | head -3
+          set -e
+          BLENDER_VERSION=4.2.3
+          URL_PATH="release/Blender4.2/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          MIRRORS=(
+            "https://mirrors.ocf.berkeley.edu/blender/${URL_PATH}"
+            "https://ftp.nluug.nl/pub/graphics/blender/${URL_PATH}"
+            "https://download.blender.org/${URL_PATH}"
+          )
+          ok=0
+          for url in "${MIRRORS[@]}"; do
+            echo "Trying $url"
+            if curl -fsSL --retry 3 --connect-timeout 20 -o blender.tar.xz "$url"; then
+              ok=1
+              break
+            fi
+          done
+
+          if [ "$ok" = "1" ]; then
+            tar -xf blender.tar.xz
+            rm blender.tar.xz
+            sudo mv blender-${BLENDER_VERSION}-linux-x64 /opt/blender
+            echo "BLENDER_BIN=/opt/blender/blender" >> $GITHUB_ENV
+          else
+            echo "Mirror download failed; falling back to apt blender"
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends blender
+            echo "BLENDER_BIN=$(command -v blender)" >> $GITHUB_ENV
+          fi
+
+          "$BLENDER_BIN" --version | head -3 || /opt/blender/blender --version | head -3
       - name: Cache Piper voices
         uses: actions/cache@v4
         with:
