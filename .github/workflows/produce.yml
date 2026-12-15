@@ -18,7 +18,7 @@ permissions:
 jobs:
   produce:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -69,6 +69,12 @@ jobs:
           else
             blender --version | head -3
           fi
+      - name: Cache Poly Haven CC0 assets
+        uses: actions/cache@v4
+        with:
+          path: vendor/assets
+          key: polyhaven-assets-v1
+
       - name: Cache Piper voices
         uses: actions/cache@v4
         with:
@@ -96,9 +102,9 @@ jobs:
           done
       - name: Run MYTHOS 30-Engine Studio
         env:
-          MYTHOS_RENDER_RES: "512x288"
-          MYTHOS_RENDER_SAMPLES: "8"
-          MYTHOS_SCENE_FRAMES: "24"
+          MYTHOS_RENDER_RES: "640x360"
+          MYTHOS_RENDER_SAMPLES: "10"
+          MYTHOS_SCENE_FRAMES: "12"
         run: |
           TITLE="${{ github.event.inputs.title }}"
           [ -z "$TITLE" ] && TITLE="The Silent Bell"
