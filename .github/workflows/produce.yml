@@ -102,10 +102,11 @@ jobs:
             [ -f "vendor/piper_voices/${n}.onnx.json" ] || wget -q "$BASE/$v.onnx.json" -O "vendor/piper_voices/${n}.onnx.json"
           done
       - name: Run MYTHOS 30-Engine Studio
+        timeout-minutes: 45
         env:
-          MYTHOS_RENDER_RES: "640x360"
-          MYTHOS_RENDER_SAMPLES: "10"
-          MYTHOS_SCENE_FRAMES: "12"
+          MYTHOS_RENDER_RES: "512x288"
+          MYTHOS_RENDER_SAMPLES: "4"
+          MYTHOS_SCENE_FRAMES: "6"
         run: |
           TITLE="${{ github.event.inputs.title }}"
           [ -z "$TITLE" ] && TITLE="The Silent Bell"

@@ -155,10 +155,10 @@ def render_scene(CFG):
     sc.frame_end = frames
     sc.render.engine = "CYCLES"
     sc.cycles.device = "CPU"
-    sc.cycles.samples = int(CFG.get("samples", 8))
-    sc.cycles.use_denoising = True
-    sc.render.resolution_x = int(CFG.get("width", 640))
-    sc.render.resolution_y = int(CFG.get("height", 360))
+    sc.cycles.samples = int(CFG.get("samples", 4))
+    sc.cycles.use_denoising = bool(CFG.get("denoise", False))
+    sc.render.resolution_x = int(CFG.get("width", 512))
+    sc.render.resolution_y = int(CFG.get("height", 288))
     sc.render.resolution_percentage = 100
     sc.render.fps = int(CFG.get("fps", 24))
     sc.render.image_settings.file_format = "PNG"
@@ -170,23 +170,25 @@ def render_scene(CFG):
         pass
 
     sc.render.use_freestyle = False
-    try:
-        vl = bpy.context.view_layer
-        if not vl.freestyle_settings.linesets:
-            ls = vl.freestyle_settings.linesets.new("InkLine")
-        else:
-            ls = vl.freestyle_settings.linesets[0]
-        if getattr(ls, "linestyle", None) is None:
-            ls.linestyle = bpy.data.linestyles.new("InkStyle")
-        ls.select_silhouette = True
-        ls.select_border = True
-        ls.select_crease = True
-        ls.linestyle.color = (0.0, 0.0, 0.0)
-        ls.linestyle.thickness = 1.45
-        sc.render.use_freestyle = True
-    except Exception as e:
-        print("FREESTYLE_WARN:", e)
-        sc.render.use_freestyle = False
+    if CFG.get("freestyle", False):
+        try:
+            vl = bpy.context.view_layer
+            if not vl.freestyle_settings.linesets:
+                ls = vl.freestyle_settings.linesets.new("InkLine")
+            else:
+                ls = vl.freestyle_settings.linesets[0]
+            if getattr(ls, "linestyle", None) is None:
+                ls.linestyle = bpy.data.linestyles.new("InkStyle")
+            ls.select_silhouette = True
+            ls.select_border = True
+            ls.select_crease = True
+            ls.linestyle.color = (0.0, 0.0, 0.0)
+            ls.linestyle.thickness = 1.45
+            sc.render.use_freestyle = True
+        except Exception as e:
+            print("FREESTYLE_WARN:", e)
+            sc.render.use_freestyle = False
 
+    print("RENDER_START", CFG["out_dir"], shot_type, "frames=", frames, "samples=", sc.cycles.samples)
     bpy.ops.render.render(animation=True)
     print("RENDER_DONE", CFG["out_dir"], shot_type)
