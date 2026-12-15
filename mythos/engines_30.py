@@ -517,18 +517,33 @@ def e26_edit(ctx):
 
     final_mp4 = C.EXPORT / f"episode_{ctx.job_id[:8]}.mp4"
     sub_arg = f"subtitles={srt}:force_style='FontSize=18,PrimaryColour=&HFFFFFF,OutlineColour=&H000000,Outline=2,MarginV=30'"
+    base_vf = f"scale=640:360:flags=lanczos,fps={C.FPS},format=yuv420p"
+
     r = sh([ffmpeg_bin(), "-nostdin", "-y",
+            "-fflags", "+genpts",
             "-i", str(video_all), "-i", str(mix_path),
-            "-vf", sub_arg,
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-            "-c:a", "aac", "-b:a", "128k", "-pix_fmt", "yuv420p",
+            "-vf", f"{base_vf},{sub_arg}",
+            "-r", str(C.FPS), "-fps_mode", "cfr",
+            "-c:v", "libx264", "-profile:v", "main", "-level", "3.1",
+            "-preset", "veryfast", "-crf", "20", "-refs", "2",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",
+            "-movflags", "+faststart",
             "-shortest", str(final_mp4)], timeout=300)
+
     if r.returncode != 0:
         r = sh([ffmpeg_bin(), "-nostdin", "-y",
+                "-fflags", "+genpts",
                 "-i", str(video_all), "-i", str(mix_path),
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-                "-c:a", "aac", "-b:a", "128k", "-pix_fmt", "yuv420p",
+                "-vf", base_vf,
+                "-r", str(C.FPS), "-fps_mode", "cfr",
+                "-c:v", "libx264", "-profile:v", "main", "-level", "3.1",
+                "-preset", "veryfast", "-crf", "20", "-refs", "2",
+                "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",
+                "-movflags", "+faststart",
                 "-shortest", str(final_mp4)], timeout=300)
+
     if r.returncode != 0:
         return Result(False, 0, error=f"final mux failed: {r.stderr[-200:]}")
 
