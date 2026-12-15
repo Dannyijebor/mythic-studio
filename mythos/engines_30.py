@@ -383,7 +383,10 @@ def e24_mix(ctx):
     if music_full.exists():
         r = sh([ffmpeg_bin(), "-nostdin", "-y",
                 "-i", str(voice_track), "-i", str(music_full),
-                "-filter_complex", "[0:a]volume=1.0[v];[1:a]volume=0.22[m];[v][m]amix=inputs=2:duration=first[a]",
+                "-filter_complex",
+                "[1:a]volume=0.28[m];[0:a]asplit=2[v1][sc];"
+                "[m][sc]sidechaincompress=threshold=0.04:ratio=6:attack=80:release=350[md];"
+                "[v1][md]amix=inputs=2:duration=first[a]",
                 "-map", "[a]", "-ar", "22050", "-ac", "1", str(final_mix)], timeout=180)
     if not final_mix.exists() or final_mix.stat().st_size < 1000:
         final_mix = voice_track
@@ -424,91 +427,102 @@ def e26_edit(ctx):
     vfx_raw = ctx.state.get("20_vfx", [])
     vfx_list = vfx_raw.get("vfx", []) if isinstance(vfx_raw, dict) else (vfx_raw or [])
 
-    clips = []
+    # Render 3 camera angles per scene: wide, proto, anta
+    scene_clips = {}
     for idx, shot in enumerate(board):
         sc = shot["scene"]
-        sc_lines = [t for t in timeline if t["scene"] == sc]
-        start = scene_starts.get(sc)
-        if start is None:
-            start = 0.0
-        end = None
-        for later in board[idx+1:]:
-            ns = scene_starts.get(later["scene"])
-            if ns is not None:
-                end = ns
-                break
-        if end is None:
-            end = (sc_lines[-1]["end"] + 1.0) if sc_lines else (start + 3.0)
-        sc_dur = max(2.0, end - start)
-
-        out_dir = C.RENDERS / f"s{sc}"
-        out_dir.mkdir(parents=True, exist_ok=True)
-
         anims = [r for r in ctx.state["12_body_anim"] if r["scene"] == sc][0]["rigs"]
         env = [e for e in ctx.state["09_envs"] if e["scene"] == sc][0]
         props = ctx.state["10_props"]
-
         vfx_effect = ""
         for v in vfx_list:
             if isinstance(v, dict) and v.get("scene") == sc:
                 vfx_effect = v.get("effect", "")
                 break
 
-        payload = {
-            "env_blend": env["blend"],
-            "chars": [
-                {"blend": anims[0]["blend"], "loc": [-1.3, 0.0, 0.0], "rot": [0, 0, 0.25]},
-                {"blend": anims[1]["blend"], "loc": [1.3, 0.0, 0.0], "rot": [0, 0, -0.25]},
-            ] if len(anims) >= 2 else [],
-            "props": [{"blend": props[0]["blend"], "loc": [0.0, -2.2, 0.0], "rot": [0, 0, 0]}],
-            "camera_move": shot["camera_move"],
-            "lighting": shot["lighting"],
-            "lens": shot["lens"],
-            "out_dir": str(out_dir),
-            "frames": C.SCENE_FRAMES,
-            "fps": C.FPS,
-            "width": C.RENDER_W,
-            "height": C.RENDER_H,
-            "samples": C.RENDER_SAMPLES,
-            "vfx": vfx_effect,
-        }
-        ok, stdout, err = ctx.blender("render", payload, timeout=1800)
-        if not ok:
-            ctx.log(f"Blender render scene {sc} failed: {err[-200:]}")
+        shots_map = {}
+        for shot_type in ("wide", "proto", "anta"):
+            out_dir = C.RENDERS / f"s{sc}_{shot_type}"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "env_blend": env["blend"],
+                "chars": [
+                    {"blend": anims[0]["blend"], "loc": [-1.4, 0.0, 0.0], "rot": [0, 0, 0.28]},
+                    {"blend": anims[1]["blend"], "loc": [1.4, 0.0, 0.0], "rot": [0, 0, -0.28]},
+                ] if len(anims) >= 2 else [],
+                "props": [{"blend": props[0]["blend"], "loc": [0.0, -2.2, 0.0], "rot": [0, 0, 0]}],
+                "camera_move": shot["camera_move"],
+                "shot_type": shot_type,
+                "lighting": shot["lighting"],
+                "lens": shot["lens"],
+                "out_dir": str(out_dir),
+                "frames": 12,
+                "fps": C.FPS,
+                "width": C.RENDER_W,
+                "height": C.RENDER_H,
+                "samples": C.RENDER_SAMPLES,
+                "vfx": vfx_effect,
+            }
+            ok, stdout, err = ctx.blender("render", payload, timeout=900)
+            if not ok:
+                ctx.log(f"render s{sc} {shot_type} failed: {err[-160:]}")
+                continue
+            frames = sorted(out_dir.glob("frame_*.png"))
+            if not frames:
+                continue
+            clip_path = C.CLIPS / f"shot_s{sc}_{shot_type}.mp4"
+            r = sh([ffmpeg_bin(), "-nostdin", "-y",
+                    "-framerate", str(C.FPS), "-start_number", "1",
+                    "-i", str(out_dir / "frame_%04d.png"),
+                    "-vf", f"scale=640:360:flags=lanczos,fps={C.FPS},format=yuv420p",
+                    "-c:v", "libx264", "-profile:v", "main", "-level", "3.1",
+                    "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+                    str(clip_path)], timeout=180)
+            if r.returncode == 0 and clip_path.exists():
+                shots_map[shot_type] = str(clip_path)
+        scene_clips[sc] = shots_map
+        if not shots_map:
+            return Result(False, 0, error=f"no clips rendered for scene {sc}")
+
+    # Assemble final video by cutting shots per dialogue line
+    segments = []
+    seg_idx = 0
+    for idx, t in enumerate(timeline):
+        sc = t["scene"]
+        start = t["start"]
+        end = t["end"]
+        # extend each cut to next line's start if same scene
+        if idx + 1 < len(timeline) and timeline[idx+1]["scene"] == sc:
+            end = timeline[idx+1]["start"]
+        dur = max(0.4, end - start)
+
+        smap = scene_clips.get(sc, {})
+        if t["voice_id"] == "narrator":
+            shot_key = "wide"
+        elif t["voice_id"] == "protagonist":
+            shot_key = "proto" if "proto" in smap else "wide"
+        else:
+            shot_key = "anta" if "anta" in smap else "wide"
+        clip_src = smap.get(shot_key) or smap.get("wide") or next(iter(smap.values()), None)
+        if not clip_src:
             continue
 
-        frames = sorted(out_dir.glob("frame_*.png"))
-        if not frames:
-            ctx.log(f"scene {sc}: no frames rendered")
-            continue
-
-        anim_clip = C.CLIPS / f"anim_s{sc}.mp4"
+        seg_out = C.CLIPS / f"seg_{seg_idx:03d}.mp4"
+        seg_idx += 1
         r = sh([ffmpeg_bin(), "-nostdin", "-y",
-                "-framerate", str(C.FPS), "-start_number", "1",
-                "-i", str(out_dir / "frame_%04d.png"),
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-                "-pix_fmt", "yuv420p", str(anim_clip)], timeout=300)
-        if r.returncode != 0:
-            ctx.log(f"anim encode scene {sc} failed: {r.stderr[-200:]}")
-            continue
+                "-stream_loop", "-1", "-i", clip_src,
+                "-t", f"{dur:.3f}",
+                "-an", "-c:v", "libx264", "-profile:v", "main", "-level", "3.1",
+                "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+                str(seg_out)], timeout=120)
+        if r.returncode == 0 and seg_out.exists():
+            segments.append(seg_out)
 
-        clip = C.CLIPS / f"clip_s{sc}.mp4"
-        r = sh([ffmpeg_bin(), "-nostdin", "-y",
-                "-stream_loop", "-1", "-i", str(anim_clip),
-                "-t", str(sc_dur),
-                "-vf", f"scale={C.RENDER_W}:{C.RENDER_H},eq=contrast=1.08:saturation=1.12",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-                "-pix_fmt", "yuv420p", str(clip)], timeout=300)
-        if r.returncode != 0:
-            ctx.log(f"clip loop scene {sc} failed: {r.stderr[-200:]}")
-            continue
-        clips.append({"scene": sc, "clip": str(clip), "duration": sc_dur})
-
-    if not clips:
-        return Result(False, 0, error="no rendered clips")
+    if not segments:
+        return Result(False, 0, error="no edit segments produced")
 
     concat_txt = C.CLIPS / "concat.txt"
-    concat_txt.write_text("\n".join(f"file '{Path(c['clip']).name}'" for c in clips) + "\n")
+    concat_txt.write_text("\n".join(f"file '{p.name}'" for p in segments) + "\n")
     video_all = C.CLIPS / "video_all.mp4"
     r = sh([ffmpeg_bin(), "-nostdin", "-y", "-f", "concat", "-safe", "0",
             "-i", concat_txt.name, "-c", "copy", str(video_all)], cwd=str(C.CLIPS), timeout=180)
@@ -550,7 +564,7 @@ def e26_edit(ctx):
     info = media_info(final_mp4)
     ctx.state["26_final"] = str(final_mp4)
     ctx.save_json("26_edit.json", {"final": str(final_mp4), "info": info, "srt": str(srt)})
-    return Result(True, 90, {"final": str(final_mp4), "info": info})
+    return Result(True, 92, {"final": str(final_mp4), "info": info})
 
 
 # 27 — Continuity & Consistency Engine
