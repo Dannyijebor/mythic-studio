@@ -57,24 +57,22 @@ def e05_characters(ctx):
     ctx.save_json("05_characters.json", c); return Result(True, 92, c)
 
 def e06_char_models(ctx):
-    """Engine 32: download CC0 rigged characters with embedded animations and import into Blender."""
+    """Engine 32: download CC0 rigged characters with embedded animations."""
     try:
         pack = character_pack.fetch_character_pack()
     except Exception as e:
         return Result(False, 0, error=f"character pack download failed: {e}")
     chars = pack.get("characters", [])
-    anim_files = pack.get("animations_files") or ([] if not pack.get("animations_file") else [pack.get("animations_file")])
+    anim_files = list(pack.get("animations_files") or [])
     ctx.log(f"Character pack: source={pack.get('source')} chars={[c['name'] for c in chars]} anim_files={len(anim_files)}")
+    if len(chars) < 2:
+        return Result(False, 0, error=f"not enough characters in pack: {len(chars)}")
 
-    # Choose protagonist = first character, antagonist = second (skip if <2)
-    assignment = {"protagonist": chars[0] if len(chars) >= 1 else None,
-                  "antagonist":  chars[1] if len(chars) >= 2 else chars[0]}
-
-    chars_meta = {c["role"]: c for c in ctx.state["05_characters"]}
+    assignment = {"protagonist": chars[0], "antagonist": chars[1]}
+    meta = {c["role"]: c for c in ctx.state["05_characters"]}
     out = []
     for role, cdef in assignment.items():
-        if not cdef: continue
-        ch = chars_meta.get(role, {})
+        ch = meta.get(role, {})
         blend = C.BLENDS / f"char_{role}.blend"
         payload = {
             "out": str(blend),
@@ -83,14 +81,21 @@ def e06_char_models(ctx):
             "height": ch.get("height", 1.75),
             "colors": ch.get("colors", {}),
             "glb": cdef["path"],
-            "animations_glb": anim_file,
+            "animations_glb": anim_files,
         }
         ok, stdout, err = ctx.blender("char", payload, timeout=300)
         if not ok:
             return Result(False, 0, error=f"char import failed for {role}: {err[-500:]}")
+        n_actions = 0
+        for line in (stdout or "").splitlines():
+            if "CHAR_SAVED" in line and "actions:" in line:
+                try:
+                    n_actions = int(line.split("actions:")[1].strip().split()[0])
+                except Exception:
+                    pass
         out.append({"role": role, "name": cdef["name"], "blend": str(blend),
-                    "source_glb": cdef["path"]})
-        ctx.log(f"Character {role} = {cdef['name']} ({Path(cdef['path']).name})")
+                    "source_glb": cdef["path"], "actions": n_actions})
+        ctx.log(f"Character {role} = {cdef['name']} ({Path(cdef['path']).name}) actions={n_actions}")
     ctx.save_json("06_char_models.json", out)
     return Result(True, 94, out)
 

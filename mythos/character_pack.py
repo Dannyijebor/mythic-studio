@@ -5,17 +5,17 @@ from . import config as C
 PACK_DIR = C.VENDOR / "assets" / "characters"
 PACK_DIR.mkdir(parents=True, exist_ok=True)
 
+# three.js characters have embedded animation clips ("Idle", "Walk", "Run", "Punch", "Wave", ...)
 THREEJS_FALLBACK = {
-    "Xbot": "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Xbot.glb",
     "Soldier": "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Soldier.glb",
     "RobotExpressive": "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/RobotExpressive/RobotExpressive.glb",
+    "Xbot": "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Xbot.glb",
 }
 
 KAYKIT_ZIP_URLS = [
     "https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0/archive/refs/heads/main.zip",
     "https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0/archive/refs/heads/master.zip",
 ]
-
 PREFERRED_CHARS = ["knight", "barbarian", "mage", "rogue", "ranger"]
 
 def _dl(url, dest: Path, timeout=120):
@@ -38,7 +38,6 @@ def _scan_kaykit(root: Path):
     all_files = sorted(list(root.rglob("*.glb")) + list(root.rglob("*.gltf")))
     if not all_files:
         return None
-    # Prefer .glb over .gltf when both exist for same stem
     by_stem = {}
     for f in all_files:
         if f.suffix.lower() == ".glb":
@@ -47,50 +46,30 @@ def _scan_kaykit(root: Path):
         if f.suffix.lower() != ".glb" and f.stem.lower() not in by_stem:
             by_stem[f.stem.lower()] = f
 
-    # Characters: match preferred names, exclude animation/rig paths
     chars = []
     used = set()
     for want in PREFERRED_CHARS:
         for stem, f in by_stem.items():
             low_path = str(f).lower()
-            if want in stem and "anim" not in low_path and "rig_" not in stem and "scene" not in stem:
+            if want in stem and "anim" not in low_path and "scene" not in stem:
                 if f not in used:
                     chars.append({"name": f.stem, "path": str(f)})
                     used.add(f)
                 break
 
-    # Animations: files in Animations/ path or names like Rig_Medium_*, Rig_Large_*
-    anim_files = []
+    anim_list = []
+    seen = set()
     for f in all_files:
-        if f in used:
-            continue
-        low_path = str(f).lower()
+        if f in used: continue
         stem = f.stem.lower()
-        if ("/animations/" in low_path or "\\animations\\" in low_path
-                or "rig_medium" in stem or "rig_large" in stem
-                or stem.startswith("rig_")
-                or "movementbasic" in stem or "movementadvanced" in stem
-                or "combatmelee" in stem or "combatranged" in stem
-                or "general" in stem or "simulation" in stem):
-            # Prefer .glb and skip duplicates by stem
-            if f.suffix.lower() == ".glb" or stem not in [a.stem.lower() for a in anim_files]:
-                anim_files.append(f)
-    # Deduplicate animations by stem preferring glb
-    dedup = {}
-    for f in anim_files:
-        k = f.stem.lower()
-        if k not in dedup or (f.suffix.lower() == ".glb" and dedup[k].suffix.lower() != ".glb"):
-            dedup[k] = f
-    anim_list = [str(f) for f in dedup.values()]
-
-    if len(chars) < 2:
-        # fallback: take first character-like glbs in Characters folder
-        for f in all_files:
-            if f in used: continue
-            if "character" in str(f).lower() and "anim" not in str(f).lower():
-                chars.append({"name": f.stem, "path": str(f)})
-                used.add(f)
-                if len(chars) >= 4: break
+        low_path = str(f).lower()
+        if "scene" in stem: continue
+        # everything else in the zip is a candidate animation file
+        key = stem
+        if key in seen:
+            continue
+        seen.add(key)
+        anim_list.append(str(f))
 
     return {"source": "kaykit", "characters": chars, "animations_files": anim_list}
 
@@ -124,22 +103,33 @@ def fetch_character_pack():
     if cached.exists():
         try:
             m = json.loads(cached.read_text())
-            ok = all(Path(c["path"]).exists() for c in m.get("characters", []))
-            anim_ok = all(Path(p).exists() for p in m.get("animations_files", []))
-            if ok and anim_ok and len(m.get("characters", [])) >= 2:
+            src = m.get("source", "")
+            chars = m.get("characters", [])
+            anims = m.get("animations_files", []) or []
+            chars_ok = len(chars) >= 2 and all(Path(c["path"]).exists() for c in chars)
+            anims_ok = all(Path(p).exists() for p in anims)
+            if src == "threejs" and chars_ok:
                 return m
+            if src == "kaykit" and chars_ok and anims_ok and len(anims) >= 1:
+                return m
+            # otherwise keep falling through to re-download / re-scan
         except Exception:
             pass
+
     kay = None
     try:
         kay = _try_kaykit()
     except Exception as e:
         print("KayKit failed:", e)
-    if kay and len(kay["characters"]) >= 2:
+    kay_chars = len((kay or {}).get("characters", []))
+    kay_anims = len((kay or {}).get("animations_files", []))
+    if kay and kay_chars >= 2 and kay_anims >= 1:
         manifest = kay
+        print(f"Character pack: KayKit usable (chars={kay_chars} anims={kay_anims})")
     else:
+        print(f"KayKit unusable (chars={kay_chars} anims={kay_anims}), using three.js embedded-animation pack")
         manifest = _try_threejs()
         if not manifest:
-            raise RuntimeError("No CC0 character pack available")
+            raise RuntimeError("No CC0 character pack with animations available")
     cached.write_text(json.dumps(manifest, indent=2))
     return manifest

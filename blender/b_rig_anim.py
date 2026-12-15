@@ -4,14 +4,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import b_lib as L
 
 PATTERNS = {
-    "talk":   ["emote_talk", "talk", "emote_yes", "emote_cheer", "idle"],
-    "idle":   ["idle", "stand"],
+    "talk":   ["emote_talk", "talk", "emote_yes", "emote_cheer", "yes", "thumbsup", "idle"],
+    "idle":   ["idle", "stand", "tpose"],
     "walk":   ["walking", "walk"],
-    "run":    ["running", "run"],
-    "jump":   ["jump_full", "jump"],
-    "wave":   ["emote_wave", "wave", "cheer"],
-    "combat": ["1h_melee_attack", "2h_melee_attack", "attack", "chop", "slice", "stab", "punch", "swing"],
-    "cast":   ["spellcast", "cast", "throw", "interact", "shoot", "raise"],
+    "run":    ["running", "run", "jog"],
+    "jump":   ["jump_full", "jump", "vault", "leap"],
+    "wave":   ["emote_wave", "wave", "cheer", "dance", "thumbsup"],
+    "combat": ["1h_melee_attack", "2h_melee_attack", "attack", "chop", "slice", "stab", "punch", "swing", "melee"],
+    "cast":   ["spellcast", "cast", "throw", "shoot", "raise", "interact", "punch"],
 }
 
 def _resolve_action(want, arm):
@@ -109,9 +109,7 @@ def animate_char(CFG):
     if arm.animation_data is None:
         arm.animation_data_create()
     arm.animation_data.action = new_action
-    for pb in arm.pose.bones:
-        pb.rotation_mode = "XYZ"
-
+    # Do NOT switch rotation_mode — glTF actions usually key rotation_quaternion
     bpy.context.scene.frame_start = 1
     bpy.context.scene.frame_end = frames
     bpy.ops.wm.save_as_mainfile(filepath=CFG["out"])
