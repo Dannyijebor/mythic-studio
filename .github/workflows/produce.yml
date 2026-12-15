@@ -1,0 +1,92 @@
+name: MYTHOS Production
+
+on:
+  workflow_dispatch:
+    inputs:
+      title:
+        required: false
+        default: "The Silent Bell"
+      seed:
+        required: false
+        default: ""
+  schedule:
+    - cron: "0 */6 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  produce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+      - name: Install FFmpeg, espeak, fonts, GL libs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg espeak-ng fonts-dejavu-core wget xz-utils \
+            libgl1 libegl1 libxrender1 libxxf86vm1 libxfixes3 \
+            libxi6 libxkbcommon0 libsm6 libice6
+      - name: Install Blender 4.2 LTS
+        run: |
+          wget -q https://download.blender.org/release/Blender4.2/blender-4.2.3-linux-x64.tar.xz
+          tar -xf blender-4.2.3-linux-x64.tar.xz
+          sudo mv blender-4.2.3-linux-x64 /opt/blender
+          echo "BLENDER_BIN=/opt/blender/blender" >> $GITHUB_ENV
+          /opt/blender/blender --version | head -3
+      - name: Cache Piper voices
+        uses: actions/cache@v4
+        with:
+          path: vendor/piper_voices
+          key: piper-voices-v1
+      - name: Download Piper binary + neural voices
+        run: |
+          mkdir -p vendor/piper vendor/piper_voices
+          cd vendor/piper
+          wget -q https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_x86_64.tar.gz
+          tar -xzf piper_linux_x86_64.tar.gz
+          rm -f piper_linux_x86_64.tar.gz
+          P=$(find . -maxdepth 3 -type f -name piper | head -1)
+          echo "Piper binary: $P"; chmod +x "$P"
+          echo "PIPER_BIN=$(realpath "$P")" >> $GITHUB_ENV
+          cd ../..
+          BASE="https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US"
+          for v in \
+            "lessac/medium/en_US-lessac-medium" \
+            "ryan/high/en_US-ryan-high" \
+            "joe/medium/en_US-joe-medium"; do
+            n=$(basename "$v")
+            [ -f "vendor/piper_voices/${n}.onnx" ] || wget -q "$BASE/$v.onnx" -O "vendor/piper_voices/${n}.onnx"
+            [ -f "vendor/piper_voices/${n}.onnx.json" ] || wget -q "$BASE/$v.onnx.json" -O "vendor/piper_voices/${n}.onnx.json"
+          done
+      - name: Run MYTHOS 30-Engine Studio
+        env:
+          MYTHOS_RENDER_RES: "512x288"
+          MYTHOS_RENDER_SAMPLES: "8"
+          MYTHOS_SCENE_FRAMES: "24"
+        run: |
+          TITLE="${{ github.event.inputs.title }}"
+          [ -z "$TITLE" ] && TITLE="The Silent Bell"
+          SEED="${{ github.event.inputs.seed }}"
+          if [ -n "$SEED" ]; then
+            python -m mythos.cli --title "$TITLE" --seed "$SEED"
+          else
+            python -m mythos.cli --title "$TITLE"
+          fi
+      - name: Upload final anime + assets
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mythos-episode-${{ github.run_id }}
+          path: |
+            storage/export/*.mp4
+            storage/subs/*.srt
+            storage/renders/**/*.png
+            storage/jobs/**/*.json
+          retention-days: 14
