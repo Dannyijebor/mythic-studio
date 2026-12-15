@@ -28,7 +28,8 @@ jobs:
         run: pip install -r requirements.txt
       - name: Install FFmpeg, espeak, fonts, GL libs
         run: |
-          sudo apt-get update
+          sudo rm -f /etc/apt/sources.list.d/*microsoft* /etc/apt/sources.list.d/*azure* 2>/dev/null || true
+          sudo apt-get update -o Acquire::Retries=3
           sudo apt-get install -y --no-install-recommends \
             ffmpeg espeak-ng fonts-dejavu-core wget xz-utils \
             libgl1 libegl1 libxrender1 libxxf86vm1 libxfixes3 \
