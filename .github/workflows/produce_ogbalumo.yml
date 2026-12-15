@@ -1,0 +1,92 @@
+name: OGBALUMO EP1 Production
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "preview (320x568 fast) or final (540x960 → 1080p upscale)"
+        required: false
+        default: "preview"
+
+permissions:
+  contents: read
+
+jobs:
+  produce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Python deps
+        run: pip install -r requirements.txt
+      - name: Install FFmpeg, espeak, fonts, GL libs
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/*microsoft* /etc/apt/sources.list.d/*azure* 2>/dev/null || true
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg espeak-ng fonts-dejavu-core wget xz-utils \
+            libgl1 libegl1 libxrender1 libxxf86vm1 libxfixes3 \
+            libxi6 libxkbcommon0 libsm6 libice6
+      - name: Install Blender 4.2 LTS
+        run: |
+          BLENDER_VERSION=4.2.3
+          URL="https://mirrors.ocf.berkeley.edu/blender/release/Blender4.2/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          curl -fsSL --retry 3 -o blender.tar.xz "$URL" || curl -fsSL --retry 3 -o blender.tar.xz \
+            "https://ftp.nluug.nl/pub/graphics/blender/release/Blender4.2/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          tar -xf blender.tar.xz
+          rm blender.tar.xz
+          sudo mv blender-${BLENDER_VERSION}-linux-x64 /opt/blender
+          echo "BLENDER_BIN=/opt/blender/blender" >> $GITHUB_ENV
+          /opt/blender/blender --version | head -3
+      - name: Cache Piper voices + asset packs
+        uses: actions/cache@v4
+        with:
+          path: |
+            vendor/piper_voices
+            vendor/ogbalumo
+          key: ogbalumo-assets-v1
+      - name: Install Piper binary + voices
+        run: |
+          mkdir -p vendor/piper vendor/piper_voices
+          if [ ! -f vendor/piper/piper/piper ]; then
+            cd vendor/piper
+            wget -q https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_x86_64.tar.gz
+            tar -xzf piper_linux_x86_64.tar.gz
+            rm piper_linux_x86_64.tar.gz
+            cd ../..
+          fi
+          P=$(find vendor/piper -maxdepth 3 -type f -name piper | head -1)
+          chmod +x "$P"
+          echo "PIPER_BIN=$(realpath "$P")" >> $GITHUB_ENV
+          BASE="https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US"
+          for v in \
+            "lessac/medium/en_US-lessac-medium" \
+            "ryan/high/en_US-ryan-high" \
+            "joe/medium/en_US-joe-medium"; do
+            n=$(basename "$v")
+            [ -f "vendor/piper_voices/${n}.onnx" ] || wget -q "$BASE/$v.onnx" -O "vendor/piper_voices/${n}.onnx"
+            [ -f "vendor/piper_voices/${n}.onnx.json" ] || wget -q "$BASE/$v.onnx.json" -O "vendor/piper_voices/${n}.onnx.json"
+          done
+      - name: Run OGBALUMO EP1
+        env:
+          OGBALUMO_MODE: ${{ github.event.inputs.mode }}
+        run: |
+          MODE="${{ github.event.inputs.mode }}"
+          [ -z "$MODE" ] && MODE="preview"
+          python -m mythos.ogbalumo.pipeline --mode "$MODE"
+      - name: Upload Ogbalumo artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ogbalumo-ep01-${{ github.run_id }}
+          path: |
+            storage/ogbalumo_runs/**/ogbalumo_episode_001*.mp4
+            storage/ogbalumo_runs/**/ogbalumo_subtitles.srt
+            storage/ogbalumo_runs/**/ogbalumo_production_report.txt
+            storage/ogbalumo_runs/**/ogbalumo_asset_manifest.json
+            storage/ogbalumo_runs/**/outputs.json
+            storage/ogbalumo_runs/**/renders/*/frame_0006.png
+          retention-days: 14
