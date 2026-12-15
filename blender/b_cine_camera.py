@@ -11,7 +11,19 @@ def _import_blend_objects(path):
     with bpy.data.libraries.load(path, link=False) as (df, dt):
         dt.objects = df.objects
         dt.actions = df.actions
-    return [bpy.data.objects[n] for n in bpy.data.objects.keys() if n not in before]
+    new_objs = [bpy.data.objects[n] for n in bpy.data.objects.keys() if n not in before]
+    # CRITICAL: library-loaded objects are NOT auto-linked to any collection.
+    # Without linking, Cycles will not render them.
+    linked = 0
+    for obj in new_objs:
+        try:
+            if not obj.users_collection:
+                bpy.context.collection.objects.link(obj)
+                linked += 1
+        except Exception as e:
+            print("LINK_WARN", obj.name, e)
+    print(f"LINKED {linked}/{len(new_objs)} objects from {Path(path).name}")
+    return new_objs
 
 def _load_hdri_world(world, hdri_path, strength=0.8):
     world.use_nodes = True
@@ -174,6 +186,11 @@ def render_scene(CFG):
             if arm.animation_data is None:
                 arm.animation_data_create()
             arm.animation_data.action = acts[-1]
+            try:
+                if arm.data.pose_position != "POSE":
+                    arm.data.pose_position = "POSE"
+            except Exception:
+                pass
         roots = [o for o in objs if o.parent is None]
         for r in roots:
             r.location = (r.location.x + c["loc"][0], r.location.y + c["loc"][1], r.location.z + c["loc"][2])
@@ -181,6 +198,15 @@ def render_scene(CFG):
             r["actor_role"] = role
         actors[role] = objs
     bpy.context.view_layer.update()
+
+    # Diagnostic: log actor bounding boxes so we can see placement in log
+    for _role, _objs in actors.items():
+        _mins, _maxs, _h = L.compute_bbox(_objs)
+        if _mins:
+            print(f"ACTOR_BBOX {_role}: x=[{_mins.x:.2f},{_maxs.x:.2f}] "
+                  f"y=[{_mins.y:.2f},{_maxs.y:.2f}] z=[{_mins.z:.2f},{_maxs.z:.2f}] h={_h:.2f}")
+        else:
+            print(f"ACTOR_BBOX {_role}: EMPTY")
 
     # Build city/details if applicable
     _build_city_assets(spatial, int(CFG.get("seed", 1)))
@@ -247,12 +273,13 @@ def render_scene(CFG):
     # Cinematic lighting: HDRI + sun + fill + rim
     lcfg = spatial.get("lighting", {})
     sun_d = bpy.data.lights.new("SunKey", "SUN")
-    sun_d.energy = float(lcfg.get("sun_energy", 3.2))
+    sun_d.energy = float(lcfg.get("sun_energy", 3.8))
     sun_d.color = (1.0, 0.94, 0.86)
     sun_d.angle = math.radians(2.5)
     sun_o = bpy.data.objects.new("SunKey", sun_d)
     bpy.context.collection.objects.link(sun_o)
-    sun_o.rotation_euler = (math.radians(90 - lcfg.get("sun_elevation_deg", 42)), 0, math.radians(lcfg.get("sun_azimuth_deg", 28)))
+    # Aim from front-above-left (camera side) so actor faces and ground are lit
+    L.aim(sun_o, (-8.0, -10.0, 14.0), (0.0, 0.0, 1.0))
 
     fill_d = bpy.data.lights.new("Fill", "AREA")
     fill_d.energy = 320.0; fill_d.color = (0.85, 0.92, 1.0); fill_d.size = 6.0

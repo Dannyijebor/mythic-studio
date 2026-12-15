@@ -144,10 +144,21 @@ def build_char(CFG):
         r.scale = (r.scale.x * sf, r.scale.y * sf, r.scale.z * sf)
     bpy.context.view_layer.update()
     mins, maxs, _ = L.compute_bbox(meshes)
+    cx = (mins.x + maxs.x) / 2.0
+    cy = (mins.y + maxs.y) / 2.0
     dz = -mins.z
+    # Center x/y at origin and ground feet at z=0 so downstream placement is predictable
     for r in roots:
+        r.location.x -= cx
+        r.location.y -= cy
         r.location.z += dz
     bpy.context.view_layer.update()
+
+    # Diagnostic bbox after centering
+    _mins2, _maxs2, _h2 = L.compute_bbox(meshes)
+    if _mins2:
+        print(f"CHAR_BBOX {role}: x=[{_mins2.x:.2f},{_maxs2.x:.2f}] "
+              f"y=[{_mins2.y:.2f},{_maxs2.y:.2f}] z=[{_mins2.z:.2f},{_maxs2.z:.2f}] h={_h2:.2f}")
 
     # Tint to role palette
     tint = colors.get("top", [0.25, 0.4, 0.75]) if role == "protagonist" else colors.get("accent", [0.7, 0.12, 0.12])
