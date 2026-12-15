@@ -402,9 +402,8 @@ def e26_edit(ctx):
     board = ctx.state["04_storyboard"]
     timeline = ctx.state["21_timeline"]
     mix_path = ctx.state["24_mix_path"]
-    sp_path = ctx.save_json("03_screenplay.json", ctx.state["03_screenplay"])
+    ctx.save_json("03_screenplay.json", ctx.state["03_screenplay"])
 
-    # Generate SRT
     def fmt(sec):
         h=int(sec//3600); m=int((sec%3600)//60); s=int(sec%60); ms=int((sec-int(sec))*1000)
         return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
@@ -416,18 +415,45 @@ def e26_edit(ctx):
     srt.write_text("\n".join(lines), encoding="utf-8")
     ctx.state["26_srt"] = str(srt)
 
-    # Render each scene via Blender in parallel/sequence
-    clips = []
+    scene_starts = {}
     for shot in board:
         sc = shot["scene"]
         sc_lines = [t for t in timeline if t["scene"] == sc]
-        sc_dur = max(2.0, (sc_lines[-1]["end"] - sc_lines[0]["start"] + 0.8) if sc_lines else 3.0)
+        scene_starts[sc] = sc_lines[0]["start"] if sc_lines else None
+
+    vfx_raw = ctx.state.get("20_vfx", [])
+    vfx_list = vfx_raw.get("vfx", []) if isinstance(vfx_raw, dict) else (vfx_raw or [])
+
+    clips = []
+    for idx, shot in enumerate(board):
+        sc = shot["scene"]
+        sc_lines = [t for t in timeline if t["scene"] == sc]
+        start = scene_starts.get(sc)
+        if start is None:
+            start = 0.0
+        end = None
+        for later in board[idx+1:]:
+            ns = scene_starts.get(later["scene"])
+            if ns is not None:
+                end = ns
+                break
+        if end is None:
+            end = (sc_lines[-1]["end"] + 1.0) if sc_lines else (start + 3.0)
+        sc_dur = max(2.0, end - start)
+
         out_dir = C.RENDERS / f"s{sc}"
         out_dir.mkdir(parents=True, exist_ok=True)
 
         anims = [r for r in ctx.state["12_body_anim"] if r["scene"] == sc][0]["rigs"]
         env = [e for e in ctx.state["09_envs"] if e["scene"] == sc][0]
         props = ctx.state["10_props"]
+
+        vfx_effect = ""
+        for v in vfx_list:
+            if isinstance(v, dict) and v.get("scene") == sc:
+                vfx_effect = v.get("effect", "")
+                break
+
         payload = {
             "env_blend": env["blend"],
             "chars": [
@@ -444,31 +470,43 @@ def e26_edit(ctx):
             "width": C.RENDER_W,
             "height": C.RENDER_H,
             "samples": C.RENDER_SAMPLES,
-            "vfx": [v for v in ctx.state["20_vfx"] if v["scene"] == sc][0]["effect"],
+            "vfx": vfx_effect,
         }
         ok, stdout, err = ctx.blender("render", payload, timeout=1800)
         if not ok:
             ctx.log(f"Blender render scene {sc} failed: {err[-200:]}")
             continue
 
-        # Encode Blender frames -> clip, loop/pad to exact scene audio duration
+        frames = sorted(out_dir.glob("frame_*.png"))
+        if not frames:
+            ctx.log(f"scene {sc}: no frames rendered")
+            continue
+
+        anim_clip = C.CLIPS / f"anim_s{sc}.mp4"
+        r = sh([ffmpeg_bin(), "-nostdin", "-y",
+                "-framerate", str(C.FPS), "-start_number", "1",
+                "-i", str(out_dir / "frame_%04d.png"),
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+                "-pix_fmt", "yuv420p", str(anim_clip)], timeout=300)
+        if r.returncode != 0:
+            ctx.log(f"anim encode scene {sc} failed: {r.stderr[-200:]}")
+            continue
+
         clip = C.CLIPS / f"clip_s{sc}.mp4"
         r = sh([ffmpeg_bin(), "-nostdin", "-y",
-                "-framerate", str(C.FPS), "-stream_loop", "-1",
-                "-i", str(out_dir / "frame_%04d.png"),
+                "-stream_loop", "-1", "-i", str(anim_clip),
                 "-t", str(sc_dur),
                 "-vf", f"scale={C.RENDER_W}:{C.RENDER_H},eq=contrast=1.08:saturation=1.12",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
                 "-pix_fmt", "yuv420p", str(clip)], timeout=300)
         if r.returncode != 0:
-            ctx.log(f"clip encode scene {sc} failed: {r.stderr[-200:]}")
+            ctx.log(f"clip loop scene {sc} failed: {r.stderr[-200:]}")
             continue
-        clips.append({"scene": sc, "clip": str(clip), "duration": sc_dur, "start": sc_lines[0]["start"] if sc_lines else 0})
+        clips.append({"scene": sc, "clip": str(clip), "duration": sc_dur})
 
     if not clips:
         return Result(False, 0, error="no rendered clips")
 
-    # Concatenate scene clips
     concat_txt = C.CLIPS / "concat.txt"
     concat_txt.write_text("\n".join(f"file '{Path(c['clip']).name}'" for c in clips) + "\n")
     video_all = C.CLIPS / "video_all.mp4"
@@ -477,7 +515,6 @@ def e26_edit(ctx):
     if r.returncode != 0:
         return Result(False, 0, error=f"concat failed: {r.stderr[-200:]}")
 
-    # Burn subtitles + mux audio
     final_mp4 = C.EXPORT / f"episode_{ctx.job_id[:8]}.mp4"
     sub_arg = f"subtitles={srt}:force_style='FontSize=18,PrimaryColour=&HFFFFFF,OutlineColour=&H000000,Outline=2,MarginV=30'"
     r = sh([ffmpeg_bin(), "-nostdin", "-y",
@@ -487,7 +524,6 @@ def e26_edit(ctx):
             "-c:a", "aac", "-b:a", "128k", "-pix_fmt", "yuv420p",
             "-shortest", str(final_mp4)], timeout=300)
     if r.returncode != 0:
-        # fallback without subtitles
         r = sh([ffmpeg_bin(), "-nostdin", "-y",
                 "-i", str(video_all), "-i", str(mix_path),
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
@@ -500,6 +536,7 @@ def e26_edit(ctx):
     ctx.state["26_final"] = str(final_mp4)
     ctx.save_json("26_edit.json", {"final": str(final_mp4), "info": info, "srt": str(srt)})
     return Result(True, 90, {"final": str(final_mp4), "info": info})
+
 
 # 27 — Continuity & Consistency Engine
 def e27_continuity(ctx):

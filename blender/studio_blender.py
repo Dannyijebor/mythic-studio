@@ -132,6 +132,9 @@ def build_env():
     add_cube("Ground", (0,0,-0.05), (50,50,0.1), ground)
     # Sky world
     wd = bpy.context.scene.world
+    if wd is None:
+        wd = bpy.data.worlds.new("World")
+        bpy.context.scene.world = wd
     wd.use_nodes = True
     bg = wd.node_tree.nodes.get("Background")
     sky_col = (0.02,0.03,0.08,1) if etype in ("bell_tower","ruins","forest") else (0.08,0.12,0.22,1)
@@ -322,14 +325,21 @@ def render_scene():
             continue
         with bpy.data.libraries.load(c["blend"], link=False) as (df, dt):
             dt.objects = df.objects
-        for obj in dt.objects:
-            if obj:
-                bpy.context.collection.objects.link(obj)
-                if obj.parent is None:
-                    obj.location = (obj.location.x + c["loc"][0],
-                                    obj.location.y + c["loc"][1],
-                                    obj.location.z + c["loc"][2])
-                    obj.rotation_euler = c["rot"]
+            dt.actions = df.actions
+        imported_objs = [o for o in (dt.objects or []) if o]
+        imported_acts = [a for a in (dt.actions or []) if a]
+        for obj in imported_objs:
+            bpy.context.collection.objects.link(obj)
+        for obj in imported_objs:
+            if obj.type == "ARMATURE" and imported_acts:
+                if obj.animation_data is None:
+                    obj.animation_data_create()
+                obj.animation_data.action = imported_acts[0]
+            if obj.parent is None:
+                obj.location = (obj.location.x + c["loc"][0],
+                                obj.location.y + c["loc"][1],
+                                obj.location.z + c["loc"][2])
+                obj.rotation_euler = c["rot"]
     bpy.context.view_layer.update()
 
     for p in CFG.get("props", []):
@@ -398,6 +408,8 @@ def render_scene():
         lo.rotation_euler = (math.radians(75),0,math.radians(55))
 
     sc = bpy.context.scene
+    sc.frame_start = 1
+    sc.frame_end = int(CFG.get("frames", 48))
     sc.render.engine = "CYCLES"
     sc.cycles.device = "CPU"
     sc.cycles.samples = int(CFG.get("samples", 12))
