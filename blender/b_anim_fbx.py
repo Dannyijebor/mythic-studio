@@ -48,6 +48,11 @@ def _make_action(arm, name, action, frames, role="protagonist"):
 
     bpy.context.scene.frame_start = 1
     bpy.context.scene.frame_end = frames
+    # Ensure the armature is selected & active before switching to POSE mode
+    bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.ops.object.select_all(action="DESELECT")
+    arm.select_set(True)
+    bpy.context.view_layer.objects.active = arm
     bpy.ops.object.mode_set(mode="POSE")
 
     for f in range(1, frames + 1):
@@ -108,7 +113,10 @@ def _make_action(arm, name, action, frames, role="protagonist"):
             _set_rot(l_arm, f, ry=0.12)
             _set_rot(r_arm, f, ry=-0.12)
 
-    bpy.ops.object.mode_set(mode="OBJECT")
+    try:
+        bpy.ops.object.mode_set(mode="OBJECT")
+    except Exception:
+        pass
     L.smooth_keys(arm)
     return act
 
@@ -117,6 +125,14 @@ def rig_char(CFG):
     arm = next((o for o in bpy.data.objects if o.type == "ARMATURE"), None)
     if not arm:
         raise RuntimeError(f"No armature in {CFG['char_blend']}")
+    # Make sure we're in OBJECT mode with the armature active
+    try:
+        bpy.ops.object.mode_set(mode="OBJECT")
+    except Exception:
+        pass
+    bpy.ops.object.select_all(action="DESELECT")
+    arm.select_set(True)
+    bpy.context.view_layer.objects.active = arm
     bpy.ops.wm.save_as_mainfile(filepath=CFG["out"])
     print("RIG_READY", CFG["out"], "bones=", len(arm.data.bones))
 
