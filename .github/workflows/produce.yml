@@ -74,7 +74,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: vendor/assets
-          key: mythos-assets-v2
+          key: mythos-assets-v3
 
       - name: Cache Piper voices
         uses: actions/cache@v4
@@ -106,7 +106,7 @@ jobs:
         env:
           MYTHOS_RENDER_RES: "640x360"
           MYTHOS_RENDER_SAMPLES: "16"
-          MYTHOS_SCENE_FRAMES: "8"
+          MYTHOS_SCENE_FRAMES: "12"
         run: |
           TITLE="${{ github.event.inputs.title }}"
           [ -z "$TITLE" ] && TITLE="The Silent Bell"

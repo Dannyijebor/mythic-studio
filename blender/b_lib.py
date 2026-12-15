@@ -129,3 +129,53 @@ def place_background_objs(objs, loc, rot_z, target_h):
         o.parent = parent
         o.matrix_parent_inverse = Matrix.Identity(4)
         o.location = Vector((-cx, -cy, -mins.z))
+
+def compute_bbox(objs):
+    """World bbox of all MESH objects in list."""
+    mins = Vector((1e9, 1e9, 1e9)); maxs = Vector((-1e9, -1e9, -1e9))
+    any_mesh = False
+    for o in objs:
+        if o.type != "MESH": continue
+        any_mesh = True
+        for c in o.bound_box:
+            co = o.matrix_world @ Vector(c)
+            mins.x = min(mins.x, co.x); mins.y = min(mins.y, co.y); mins.z = min(mins.z, co.z)
+            maxs.x = max(maxs.x, co.x); maxs.y = max(maxs.y, co.y); maxs.z = max(maxs.z, co.z)
+    if not any_mesh:
+        return None, None, 0.0
+    center = Vector(((mins.x+maxs.x)/2, (mins.y+maxs.y)/2, (mins.z+maxs.z)/2))
+    return mins, maxs, maxs.z - mins.z
+
+def tag_actor(objs, role):
+    for o in objs:
+        o["actor_role"] = role
+
+def get_actor_role(obj):
+    cur = obj
+    while cur is not None:
+        if "actor_role" in cur.keys():
+            return cur["actor_role"]
+        cur = cur.parent
+    return None
+
+def frame_distance(target_height, fill_fraction, lens_mm, sensor_h=20.25):
+    import math as _m
+    vfov = 2.0 * _m.atan(sensor_h / (2.0 * lens_mm))
+    return (target_height / (2.0 * fill_fraction)) / _m.tan(vfov / 2.0)
+
+def is_occluded(cam_pos, target, ignore_roles=set()):
+    from mathutils import Vector as V
+    origin = V(cam_pos)
+    direction = V(target) - origin
+    dist = direction.length
+    if dist < 0.3: return False
+    direction.normalize()
+    deps = bpy.context.evaluated_depsgraph_get()
+    hit, loc, norm, idx, obj, mat = bpy.context.scene.ray_cast(deps, origin, direction, distance=dist - 0.5)
+    if not hit or obj is None: return False
+    if any(k in obj.name for k in ("Ground","Stage","VFX_","Particle","Mountain","Part","Sky")):
+        return False
+    role = get_actor_role(obj)
+    if role and role in ignore_roles:
+        return False
+    return True

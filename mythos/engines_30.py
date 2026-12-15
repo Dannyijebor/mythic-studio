@@ -3,7 +3,8 @@ import wave, numpy as np
 from . import config as C
 from .util import sh, ffmpeg_bin, media_info
 from . import audio as A
-from . import creative, assets, humanoid_assets
+from . import creative, assets
+from . import character_pack
 
 class Result:
     def __init__(self, ok=True, score=0.0, data=None, error=""):
@@ -54,17 +55,42 @@ def e05_characters(ctx):
     ctx.save_json("05_characters.json", c); return Result(True, 92, c)
 
 def e06_char_models(ctx):
-    # Engine 32: also fetch cached CC0 GLB/FBX humanoid references
-    hum = humanoid_assets.fetch_humanoid_pack()
-    ctx.log(f"CC0 humanoid assets available: {list(hum.keys())}")
+    """Engine 32: download CC0 rigged characters with embedded animations and import into Blender."""
+    try:
+        pack = character_pack.fetch_character_pack()
+    except Exception as e:
+        return Result(False, 0, error=f"character pack download failed: {e}")
+    chars = pack.get("characters", [])
+    anim_file = pack.get("animations_file")
+    ctx.log(f"Character pack: source={pack.get('source')} chars={[c['name'] for c in chars]} anim_file={bool(anim_file)}")
+
+    # Choose protagonist = first character, antagonist = second (skip if <2)
+    assignment = {"protagonist": chars[0] if len(chars) >= 1 else None,
+                  "antagonist":  chars[1] if len(chars) >= 2 else chars[0]}
+
+    chars_meta = {c["role"]: c for c in ctx.state["05_characters"]}
     out = []
-    for ch in ctx.state["05_characters"]:
-        if ch["role"] == "narrator": continue
-        blend = C.BLENDS / f"char_{ch['role']}.blend"
-        ok, _, err = ctx.blender("char", {"out": str(blend), **ch}, timeout=300)
-        if not ok: ctx.log(f"char {ch['role']} warn: {err[-400:]}")
-        out.append({"role": ch["role"], "name": ch["name"], "blend": str(blend)})
-    ctx.save_json("06_char_models.json", out); return Result(True, 88, out)
+    for role, cdef in assignment.items():
+        if not cdef: continue
+        ch = chars_meta.get(role, {})
+        blend = C.BLENDS / f"char_{role}.blend"
+        payload = {
+            "out": str(blend),
+            "role": role,
+            "name": ch.get("name", cdef["name"]),
+            "height": ch.get("height", 1.75),
+            "colors": ch.get("colors", {}),
+            "glb": cdef["path"],
+            "animations_glb": anim_file,
+        }
+        ok, stdout, err = ctx.blender("char", payload, timeout=300)
+        if not ok:
+            return Result(False, 0, error=f"char import failed for {role}: {err[-500:]}")
+        out.append({"role": role, "name": cdef["name"], "blend": str(blend),
+                    "source_glb": cdef["path"]})
+        ctx.log(f"Character {role} = {cdef['name']} ({Path(cdef['path']).name})")
+    ctx.save_json("06_char_models.json", out)
+    return Result(True, 94, out)
 
 def e07_expressions(ctx):
     d = {"expressions": ["smile", "determined", "angry", "surprised", "neutral"],
@@ -141,9 +167,9 @@ def e13_lipsync(ctx):
     ctx.save_json("13_lipsync.json", plan); return Result(True, 92, {"lipsync": plan})
 
 def e12_body_anim(ctx):
+    """Engine 12: assign real animation clips (walk/run/jump/attack/wave/talk) from the GLB pack."""
     rigs = {r["role"]: r["rig"] for r in ctx.state["11_rigging"]}
     board = {b["scene"]: b for b in ctx.state["04_storyboard"]}
-    tl = ctx.state.get("21_timeline", [])
     out = []
     for sc in (1, 2, 3):
         blk = board[sc].get("blocking", {})
@@ -152,27 +178,26 @@ def e12_body_anim(ctx):
             if role not in rigs: continue
             b_role = blk.get(role, {})
             action = b_role.get("action", "talk" if sc == 1 else ("talk_walk" if sc == 2 else "combat"))
-            expr = b_role.get("expression", "smile")
-            # Per-character audio envelope across the scene
-            sc_lines = [t for t in tl if t["scene"] == sc]
-            vid_key = "protagonist" if role == "protagonist" else "antagonist"
-            env_frames = []
-            for f in range(C.SCENE_FRAMES):
-                speaking = [t for t in sc_lines if t["voice_id"] == vid_key]
-                if speaking:
-                    # sample peak envelope from that character's lines
-                    line = speaking[min(len(speaking)-1, int(f / C.SCENE_FRAMES * len(speaking)))]
-                    env_frames.append(float(line.get("audio_env", [0.5]*C.SCENE_FRAMES)[f % C.SCENE_FRAMES]))
-                else:
-                    env_frames.append(0.15)
+            # Map storytelling actions to real clip names in the pack
+            action_map = {
+                "talk": "idle", "listen": "idle", "talk_walk": "walk",
+                "walk": "walk", "run": "run", "combat": "combat",
+                "cast": "cast", "cast_listen": "idle", "cast_combat": "combat",
+                "idle": "idle", "wave": "wave", "jump": "jump",
+            }
+            want = action_map.get(action, "idle")
             blend = C.BLENDS / f"anim_{role}_s{sc}.blend"
-            ok, _, err = ctx.blender("anim", {"rig_blend": rigs[role], "action": action,
-                                              "expression": expr, "audio_env": env_frames,
-                                              "frames": C.SCENE_FRAMES, "out": str(blend)}, timeout=300)
-            if not ok: ctx.log(f"anim {role} s{sc} warn: {err[-300:]}")
-            sc_rigs.append({"role": role, "blend": str(blend), "action": action, "expression": expr})
+            payload = {"rig_blend": rigs[role], "role": role, "action": want,
+                       "expression": b_role.get("expression", "smile"),
+                       "frames": C.SCENE_FRAMES, "out": str(blend)}
+            ok, _, err = ctx.blender("anim", payload, timeout=300)
+            if not ok:
+                return Result(False, 0, error=f"anim {role} s{sc} failed: {err[-400:]}")
+            sc_rigs.append({"role": role, "blend": str(blend), "action": action, "clip": want,
+                            "expression": b_role.get("expression", "smile")})
         out.append({"scene": sc, "blocking": blk, "rigs": sc_rigs})
-    ctx.save_json("12_body_anim.json", out); return Result(True, 92, out)
+    ctx.save_json("12_body_anim.json", out)
+    return Result(True, 94, out)
 
 def e14_combat(ctx):
     beats = [{"time":0.2,"actor":"protagonist","move":"guard"},{"time":0.7,"actor":"antagonist","move":"cast"},
