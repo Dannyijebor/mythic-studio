@@ -4,7 +4,9 @@ from . import config as C
 from .util import sh, ffmpeg_bin, media_info
 from . import audio as A
 from . import creative, assets
+from . import humanoid_assets
 from . import character_pack
+from . import humanoid_assets
 
 class Result:
     def __init__(self, ok=True, score=0.0, data=None, error=""):
@@ -61,8 +63,8 @@ def e06_char_models(ctx):
     except Exception as e:
         return Result(False, 0, error=f"character pack download failed: {e}")
     chars = pack.get("characters", [])
-    anim_file = pack.get("animations_file")
-    ctx.log(f"Character pack: source={pack.get('source')} chars={[c['name'] for c in chars]} anim_file={bool(anim_file)}")
+    anim_files = pack.get("animations_files") or ([] if not pack.get("animations_file") else [pack.get("animations_file")])
+    ctx.log(f"Character pack: source={pack.get('source')} chars={[c['name'] for c in chars]} anim_files={len(anim_files)}")
 
     # Choose protagonist = first character, antagonist = second (skip if <2)
     assignment = {"protagonist": chars[0] if len(chars) >= 1 else None,
@@ -107,7 +109,10 @@ def e09_envs(ctx):
     for shot in ctx.state["04_storyboard"]:
         n = shot["scene"]; blend = C.BLENDS / f"env_{n}.blend"
         fetched = assets.fetch_for_setting(shot.get("setting", {}), shot["env_type"], ctx.seed + n * 101)
-        bg_models = humanoid_assets.sanitize_background_models(fetched.get("models", []))
+        try:
+            bg_models = humanoid_assets.sanitize_background_models(fetched.get("models", []))
+        except Exception:
+            bg_models = fetched.get("models", [])[:2]
         payload = {"type": shot["env_type"], "seed": ctx.seed + n * 101, "out": str(blend),
                    "hdri": fetched.get("hdri"), "models": bg_models,
                    "palette": shot.get("palette", {}), "weather": shot.get("weather", ""),

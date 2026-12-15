@@ -4,24 +4,47 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import b_lib as L
 
 PATTERNS = {
-    "talk":   ["talk", "idle", "stand", "breathe"],
-    "idle":   ["idle", "stand", "breathe"],
-    "walk":   ["walk", "walking"],
-    "run":    ["run", "running", "jog"],
-    "jump":   ["jump", "leap", "vault"],
-    "wave":   ["wave", "greet", "hello", "thumbsup"],
-    "combat": ["attack", "chop", "slice", "punch", "melee", "swing", "strike", "throw"],
-    "cast":   ["cast", "throw", "spell", "magic", "attack"],
+    "talk":   ["emote_talk", "talk", "emote_yes", "emote_cheer", "idle"],
+    "idle":   ["idle", "stand"],
+    "walk":   ["walking", "walk"],
+    "run":    ["running", "run"],
+    "jump":   ["jump_full", "jump"],
+    "wave":   ["emote_wave", "wave", "cheer"],
+    "combat": ["1h_melee_attack", "2h_melee_attack", "attack", "chop", "slice", "stab", "punch", "swing"],
+    "cast":   ["spellcast", "cast", "throw", "interact", "shoot", "raise"],
 }
 
-def _resolve_action(want):
+def _resolve_action(want, arm):
     names = [a.name for a in bpy.data.actions]
+    bones = set(arm.pose.bones.keys()) if arm else set()
+
+    def has_matching_bones(a):
+        try:
+            for fc in a.fcurves[:5]:
+                if "pose.bones[" in fc.data_path:
+                    b = fc.data_path.split('pose.bones["')[1].split('"]')[0]
+                    if b in bones:
+                        return True
+            return False
+        except Exception:
+            return False
+
+    # First pass: match pattern AND matching bones (best)
     for pat in PATTERNS.get(want, ["idle"]):
-        for nm in names:
-            if pat in nm.lower():
-                return bpy.data.actions[nm]
-    if names:
-        return bpy.data.actions[names[0]]
+        for a in bpy.data.actions:
+            if pat in a.name.lower() and has_matching_bones(a):
+                return a
+    # Second pass: match pattern only
+    for pat in PATTERNS.get(want, ["idle"]):
+        for a in bpy.data.actions:
+            if pat in a.name.lower():
+                return a
+    # Fallback: any action with matching bones
+    for a in bpy.data.actions:
+        if has_matching_bones(a):
+            return a
+    if bpy.data.actions:
+        return bpy.data.actions[0]
     return None
 
 def _remap_to_frames(action, frames):
@@ -31,8 +54,7 @@ def _remap_to_frames(action, frames):
         return
     if a1 <= a0: return
     span = a1 - a0
-    tspan = frames - 1
-    if tspan <= 0: return
+    tspan = max(1, frames - 1)
     for fc in action.fcurves:
         for kp in fc.keyframe_points:
             t = (kp.co.x - a0) / span
@@ -42,54 +64,55 @@ def _remap_to_frames(action, frames):
         fc.update()
 
 def rig_char(CFG):
-    # No procedural rigging - just verify the imported armature has bones.
     bpy.ops.wm.open_mainfile(filepath=CFG["char_blend"])
     arm = next((o for o in bpy.data.objects if o.type == "ARMATURE"), None)
     if not arm:
         raise RuntimeError(f"No armature found in {CFG['char_blend']}")
+    for a in bpy.data.actions:
+        a.use_fake_user = True
     bpy.ops.wm.save_as_mainfile(filepath=CFG["out"])
     print("RIG_VERIFIED", CFG["out"], "bones=", len(arm.data.bones),
-          "actions=", [a.name for a in bpy.data.actions][:6])
+          "actions=", len(bpy.data.actions), [a.name for a in bpy.data.actions][:8])
 
 def animate_char(CFG):
     bpy.ops.wm.open_mainfile(filepath=CFG["rig_blend"])
     arm = next((o for o in bpy.data.objects if o.type == "ARMATURE"), None)
     if not arm:
-        print("NO_ARM"); return
+        raise RuntimeError("NO_ARM")
     want = CFG.get("action", "talk")
+    role = CFG.get("role", "char")
     frames = int(CFG.get("frames", 12))
-    action = _resolve_action(want)
-    if action is None:
-        print("NO_ACTIONS"); return
 
-    # Duplicate so remapping doesn't mutate the base action
+    action = _resolve_action(want, arm)
+    if action is None:
+        # create a minimal idle so pipeline never sees empty animation
+        if arm.animation_data is None: arm.animation_data_create()
+        action = bpy.data.actions.new("Fallback_Idle")
+        action.use_fake_user = True
+        for f in range(1, frames + 1):
+            t = (f - 1) / max(1, frames - 1) * 2 * math.pi
+            for bname in ("Spine", "Chest", "Head", "Hips"):
+                pb = arm.pose.bones.get(bname)
+                if pb:
+                    pb.rotation_mode = "XYZ"
+                    pb.rotation_euler = (math.sin(t) * 0.04, 0, math.sin(t*0.7) * 0.03)
+                    pb.keyframe_insert("rotation_euler", frame=f)
+        print("ANIM_FALLBACK", CFG["out"])
+        bpy.ops.wm.save_as_mainfile(filepath=CFG["out"])
+        return
+
     new_action = action.copy()
-    new_action.name = f"{CFG.get('role', 'char')}_{CFG.get('action', 'idle')}_{CFG.get('frames', 12)}f"
+    new_action.name = f"{role}_{want}_{frames}f"
     new_action.use_fake_user = True
     _remap_to_frames(new_action, frames)
 
     if arm.animation_data is None:
         arm.animation_data_create()
     arm.animation_data.action = new_action
-
-    # Scene range
-    bpy.context.scene.frame_start = 1
-    bpy.context.scene.frame_end = frames
-
-    # Subtle head hover for talking beats if no dedicated talk clip
-    if want == "talk" and "talk" not in action.name.lower():
-        head_bones = [b for b in arm.pose.bones if "head" in b.name.lower()]
-        for pb in head_bones:
-            pb.rotation_mode = "XYZ"
-            for f in range(1, frames + 1):
-                t = f / max(1, frames) * 2 * math.pi
-                pb.rotation_euler.x += math.sin(t) * 0.03
-                pb.rotation_euler.z += math.sin(t * 0.7) * 0.02
-                pb.keyframe_insert("rotation_euler", frame=f)
-
-    # Ensure all bones use quaternion-friendly Euler
     for pb in arm.pose.bones:
         pb.rotation_mode = "XYZ"
 
+    bpy.context.scene.frame_start = 1
+    bpy.context.scene.frame_end = frames
     bpy.ops.wm.save_as_mainfile(filepath=CFG["out"])
-    print("ANIM_SAVED", CFG["out"], "action:", new_action.name, "from:", action.name)
+    print("ANIM_SAVED", CFG["out"], "new:", new_action.name, "from:", action.name)

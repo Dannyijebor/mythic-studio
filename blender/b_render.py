@@ -19,7 +19,10 @@ def _import_actor(blend_path, role, loc, rot_z):
     if arm:
         new_actions = [a for a in bpy.data.actions if a.name not in []]  # all actions present
         # prefer action with our prefix or the last-loaded
-        our_actions = [a for a in bpy.data.actions if role in a.name.lower() or "anim" in a.name.lower()]
+        prefix = role.lower() + "_"
+        our_actions = [a for a in bpy.data.actions if a.name.lower().startswith(prefix)]
+        if not our_actions:
+            our_actions = [a for a in bpy.data.actions if role in a.name.lower()]
         chosen = our_actions[-1] if our_actions else (bpy.data.actions[-1] if bpy.data.actions else None)
         if chosen:
             if arm.animation_data is None:
@@ -29,7 +32,9 @@ def _import_actor(blend_path, role, loc, rot_z):
     roots = [o for o in imported_objs if o.parent is None]
     for r in roots:
         r.location = (r.location.x + loc[0], r.location.y + loc[1], r.location.z + loc[2])
-        r.rotation_euler = (r.rotation_euler.x, r.rotation_euler.y, rot_z)
+        r.rotation_euler.x = r.rotation_euler.x
+        r.rotation_euler.y = r.rotation_euler.y
+        r.rotation_euler.z = r.rotation_euler.z + rot_z
         r["actor_role"] = role
     bpy.context.view_layer.update()
     return arm, imported_objs
@@ -220,6 +225,8 @@ def render_scene(CFG):
             ls.linestyle.color = (0.0, 0.0, 0.0)
             ls.linestyle.thickness = 1.0
             sc.render.use_freestyle = True
+            try: bpy.context.view_layer.use_freestyle = True
+            except Exception: pass
         except Exception as e:
             print("FREESTYLE_WARN:", e)
 

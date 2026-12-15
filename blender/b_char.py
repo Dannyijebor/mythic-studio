@@ -4,6 +4,14 @@ from mathutils import Vector
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import b_lib as L
 
+def _import_glb_objects(path):
+    before = set(bpy.data.objects.keys())
+    before_acts = set(bpy.data.actions.keys())
+    bpy.ops.import_scene.gltf(filepath=path)
+    new_objs = [bpy.data.objects[n] for n in bpy.data.objects.keys() if n not in before]
+    new_acts = [bpy.data.actions[n] for n in bpy.data.actions.keys() if n not in before_acts]
+    return new_objs, new_acts
+
 def _tint_mat(mat, tint, strength=0.45):
     if not mat.use_nodes: return
     nt = mat.node_tree
@@ -25,10 +33,20 @@ def _tint_mat(mat, tint, strength=0.45):
                             c[1]*(1-strength)+tint[1]*strength,
                             c[2]*(1-strength)+tint[2]*strength, 1)
 
-def _import_glb(path):
-    before = set(bpy.data.objects.keys())
-    bpy.ops.import_scene.gltf(filepath=path)
-    return [o for o in bpy.data.objects if o.name not in before]
+def _make_fallback_action(arm):
+    if arm is None: return
+    if arm.animation_data is None: arm.animation_data_create()
+    act = bpy.data.actions.new("Fallback_Idle")
+    act.use_fake_user = True
+    for f in range(1, 13):
+        t = (f - 1) / 11.0 * 2 * math.pi
+        for bname in ("Spine", "Chest", "Head", "Hips"):
+            pb = arm.pose.bones.get(bname)
+            if pb:
+                pb.rotation_mode = "XYZ"
+                pb.rotation_euler = (math.sin(t) * 0.04, 0, math.sin(t*0.7) * 0.03)
+                pb.keyframe_insert("rotation_euler", frame=f)
+    arm.animation_data.action = act
 
 def build_char(CFG):
     L.reset()
@@ -36,25 +54,32 @@ def build_char(CFG):
     name = CFG.get("name", "Hero")
     h_target = float(CFG.get("height", 1.75))
     colors = CFG.get("colors", {})
-    glb = CFG.get("glb")
-    anim_glb = CFG.get("animations_glb")
+    glb = CFG["glb"]
+    anim_files = CFG.get("animations_glb") or []
+    if isinstance(anim_files, str):
+        anim_files = [anim_files]
 
-    imported = _import_glb(glb)
-    # If no actions came with the character, try importing a separate animations file
-    if not bpy.data.actions and anim_glb and os.path.exists(anim_glb):
-        before_objs = set(bpy.data.objects.keys())
-        bpy.ops.import_scene.gltf(filepath=anim_glb)
-        # keep the new actions, delete the new armature/meshes
-        for o in list(bpy.data.objects):
-            if o.name not in before_objs:
+    # 1) Import character GLB (armature + mesh)
+    _import_glb_objects(glb)
+    meshes = [o for o in bpy.data.objects if o.type == "MESH"]
+    if not meshes:
+        raise RuntimeError(f"No meshes in {glb}")
+
+    # 2) Import all animation GLBs, keep actions, remove extra objects
+    for af in anim_files:
+        if not af or not os.path.exists(af):
+            continue
+        new_objs, new_acts = _import_glb_objects(af)
+        for a in new_acts:
+            a.use_fake_user = True
+        # Remove only armature/mesh objects brought in by the animation GLB,
+        # keep all actions.
+        for o in list(new_objs):
+            if o.name in bpy.data.objects:
                 bpy.data.objects.remove(o, do_unlink=True)
 
-    meshes = [o for o in bpy.data.objects if o.type == "MESH"]
-    arm = next((o for o in bpy.data.objects if o.type == "ARMATURE"), None)
-    if not meshes:
-        raise RuntimeError(f"No meshes imported from {glb}")
-
-    # Normalize scale to target height
+    # 3) Normalize scale and ground feet
+    bpy.context.view_layer.update()
     mins, maxs, cur_h = L.compute_bbox(meshes)
     if cur_h <= 0.001:
         raise RuntimeError(f"zero-height character from {glb}")
@@ -63,36 +88,41 @@ def build_char(CFG):
     for r in roots:
         r.scale = (r.scale.x * sf, r.scale.y * sf, r.scale.z * sf)
     bpy.context.view_layer.update()
-
-    # Translate so feet sit on z=0
     mins, maxs, _ = L.compute_bbox(meshes)
     dz = -mins.z
     for r in roots:
         r.location.z += dz
     bpy.context.view_layer.update()
 
-    # Tint materials to match story palette
-    tint = (colors.get("top", [0.7, 0.8, 1.0]))
+    # 4) Tint materials toward story palette
+    tint = colors.get("top", [0.7, 0.8, 1.0])
     accent = colors.get("accent", [1.0, 0.8, 0.3])
     for mat in bpy.data.materials:
-        if mat.name.startswith(("ground","stone","leaf","blossom","torii","mountain","sky","glow","part","moon","stage","water","wood")):
+        if mat.name.startswith(("ground","stone","leaf","blossom","torii","mountain","sky","glow","part","moon","stage","water","wood","fog")):
             continue
         try:
-            _tint_mat(mat, tint, strength=0.35 if role == "protagonist" else 0.0)
-            if role == "antagonist":
-                _tint_mat(mat, accent, strength=0.45)
+            if role == "protagonist":
+                _tint_mat(mat, tint, 0.32)
+            elif role == "antagonist":
+                _tint_mat(mat, accent, 0.42)
         except Exception:
             pass
 
-    # Tag the whole actor hierarchy with role for camera occlusion logic
+    # 5) Tag actor hierarchy
     L.tag_actor(roots, role)
 
-    # Persist the action as fake-user so it survives save/load
+    # 6) Ensure at least one action exists
+    arm = next((o for o in bpy.data.objects if o.type == "ARMATURE"), None)
     for a in list(bpy.data.actions):
         a.use_fake_user = True
+    if not bpy.data.actions and arm:
+        _make_fallback_action(arm)
+    elif arm and arm.animation_data and arm.animation_data.action is None and bpy.data.actions:
+        arm.animation_data.action = bpy.data.actions[0]
 
+    print("CHAR_SAVED", CFG["out"], role, name,
+          "actions:", len(bpy.data.actions), [a.name for a in bpy.data.actions][:6])
     bpy.ops.wm.save_as_mainfile(filepath=CFG["out"])
-    print("CHAR_SAVED", CFG["out"], role, name, "actions:", [a.name for a in bpy.data.actions][:6])
 
 def build_prop(CFG):
     L.reset()

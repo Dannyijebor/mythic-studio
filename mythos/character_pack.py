@@ -1,4 +1,4 @@
-import json, urllib.request, shutil, zipfile, io
+import json, urllib.request, shutil, zipfile
 from pathlib import Path
 from . import config as C
 
@@ -16,9 +16,9 @@ KAYKIT_ZIP_URLS = [
     "https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0/archive/refs/heads/master.zip",
 ]
 
-PREFERRED = ["Knight", "Barbarian", "Mage", "Rogue", "Ranger", "Mage"]
+PREFERRED_CHARS = ["knight", "barbarian", "mage", "rogue", "ranger"]
 
-def _dl(url, dest: Path, timeout=90):
+def _dl(url, dest: Path, timeout=120):
     if dest.exists() and dest.stat().st_size > 2000:
         return True
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -33,6 +33,66 @@ def _dl(url, dest: Path, timeout=90):
         try: tmp.unlink()
         except: pass
         return False
+
+def _scan_kaykit(root: Path):
+    all_files = sorted(list(root.rglob("*.glb")) + list(root.rglob("*.gltf")))
+    if not all_files:
+        return None
+    # Prefer .glb over .gltf when both exist for same stem
+    by_stem = {}
+    for f in all_files:
+        if f.suffix.lower() == ".glb":
+            by_stem[f.stem.lower()] = f
+    for f in all_files:
+        if f.suffix.lower() != ".glb" and f.stem.lower() not in by_stem:
+            by_stem[f.stem.lower()] = f
+
+    # Characters: match preferred names, exclude animation/rig paths
+    chars = []
+    used = set()
+    for want in PREFERRED_CHARS:
+        for stem, f in by_stem.items():
+            low_path = str(f).lower()
+            if want in stem and "anim" not in low_path and "rig_" not in stem and "scene" not in stem:
+                if f not in used:
+                    chars.append({"name": f.stem, "path": str(f)})
+                    used.add(f)
+                break
+
+    # Animations: files in Animations/ path or names like Rig_Medium_*, Rig_Large_*
+    anim_files = []
+    for f in all_files:
+        if f in used:
+            continue
+        low_path = str(f).lower()
+        stem = f.stem.lower()
+        if ("/animations/" in low_path or "\\animations\\" in low_path
+                or "rig_medium" in stem or "rig_large" in stem
+                or stem.startswith("rig_")
+                or "movementbasic" in stem or "movementadvanced" in stem
+                or "combatmelee" in stem or "combatranged" in stem
+                or "general" in stem or "simulation" in stem):
+            # Prefer .glb and skip duplicates by stem
+            if f.suffix.lower() == ".glb" or stem not in [a.stem.lower() for a in anim_files]:
+                anim_files.append(f)
+    # Deduplicate animations by stem preferring glb
+    dedup = {}
+    for f in anim_files:
+        k = f.stem.lower()
+        if k not in dedup or (f.suffix.lower() == ".glb" and dedup[k].suffix.lower() != ".glb"):
+            dedup[k] = f
+    anim_list = [str(f) for f in dedup.values()]
+
+    if len(chars) < 2:
+        # fallback: take first character-like glbs in Characters folder
+        for f in all_files:
+            if f in used: continue
+            if "character" in str(f).lower() and "anim" not in str(f).lower():
+                chars.append({"name": f.stem, "path": str(f)})
+                used.add(f)
+                if len(chars) >= 4: break
+
+    return {"source": "kaykit", "characters": chars, "animations_files": anim_list}
 
 def _try_kaykit():
     extract_dir = PACK_DIR / "kaykit"
@@ -49,37 +109,6 @@ def _try_kaykit():
                 print("KayKit unzip warn:", e)
     return None
 
-def _scan_kaykit(root: Path):
-    glbs = sorted(root.rglob("*.glb"))
-    gltfs = sorted(root.rglob("*.gltf"))
-    # Prefer .glb (self-contained). KayKit usually includes both.
-    files = glbs if glbs else gltfs
-    if not files:
-        return None
-    by_name = {f.stem.lower(): f for f in files}
-    picked = []
-    for want in PREFERRED:
-        for k, f in by_name.items():
-            if want.lower() in k and "anim" not in k and "scene" not in k:
-                if f not in picked:
-                    picked.append(f)
-                break
-    # Also detect separate animation file if it exists
-    anim_file = None
-    for f in files:
-        if "anim" in f.stem.lower():
-            anim_file = f
-            break
-    if len(picked) < 2:
-        for f in files[:4]:
-            if f not in picked:
-                picked.append(f)
-    return {
-        "source": "kaykit",
-        "characters": [{"name": f.stem, "path": str(f)} for f in picked],
-        "animations_file": str(anim_file) if anim_file else None,
-    }
-
 def _try_threejs():
     out = []
     for name, url in THREEJS_FALLBACK.items():
@@ -88,17 +117,16 @@ def _try_threejs():
             out.append({"name": name, "path": str(dest)})
     if not out:
         return None
-    return {"source": "threejs", "characters": out, "animations_file": None}
+    return {"source": "threejs", "characters": out, "animations_files": []}
 
 def fetch_character_pack():
-    """Download and cache a CC0 rigged character pack with embedded animations."""
-    cached_manifest = PACK_DIR / "manifest.json"
-    if cached_manifest.exists():
+    cached = PACK_DIR / "manifest.json"
+    if cached.exists():
         try:
-            m = json.loads(cached_manifest.read_text())
-            # verify files still exist
+            m = json.loads(cached.read_text())
             ok = all(Path(c["path"]).exists() for c in m.get("characters", []))
-            if ok and len(m.get("characters", [])) >= 2:
+            anim_ok = all(Path(p).exists() for p in m.get("animations_files", []))
+            if ok and anim_ok and len(m.get("characters", [])) >= 2:
                 return m
         except Exception:
             pass
@@ -112,6 +140,6 @@ def fetch_character_pack():
     else:
         manifest = _try_threejs()
         if not manifest:
-            raise RuntimeError("No CC0 character pack could be downloaded")
-    cached_manifest.write_text(json.dumps(manifest, indent=2))
+            raise RuntimeError("No CC0 character pack available")
+    cached.write_text(json.dumps(manifest, indent=2))
     return manifest
