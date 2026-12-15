@@ -476,3 +476,36 @@ def action_for_scene(scene_num, role):
     if scene_num == 2:
         return "walk" if role == "protagonist" else "cast"
     return "combat" if role == "protagonist" else "cast"
+
+
+def generate_staging(story, world, sp, seed):
+    """Engine 31: fixed safe stage, facing angles, per-shot actor blocking and expressions."""
+    staging = []
+    for sc in sp["scenes"]:
+        num = sc["number"]
+        if num == 1:
+            proto_pos = (-1.05, 0.0, 0.0); proto_rot = 1.05
+            anta_pos = (1.05, 0.0, 0.0); anta_rot = -1.05
+            proto_action = "talk"; anta_action = "listen"
+            proto_expr = "smile"; anta_expr = "determined"
+        elif num == 2:
+            proto_pos = (-1.0, 0.0, 0.0); proto_rot = 0.95
+            anta_pos = (1.0, 0.0, 0.0); anta_rot = -0.95
+            proto_action = "talk_walk"; anta_action = "cast_listen"
+            proto_expr = "determined"; anta_expr = "smile"
+        else:
+            proto_pos = (-1.1, 0.0, 0.0); proto_rot = 1.15
+            anta_pos = (1.1, 0.0, 0.0); anta_rot = -1.15
+            proto_action = "combat"; anta_action = "cast_combat"
+            proto_expr = "angry"; anta_expr = "surprised"
+        staging.append({
+            "scene": num,
+            "actors": {
+                "protagonist": {"loc": proto_pos, "rot": proto_rot,
+                                "action": proto_action, "expression": proto_expr},
+                "antagonist": {"loc": anta_pos, "rot": anta_rot,
+                               "action": anta_action, "expression": anta_expr},
+            },
+            "camera_target_z": 1.15,
+        })
+    return staging

@@ -21,7 +21,7 @@ for d in (JOBS, BLENDS, RENDERS, AUDIO, VOICE, MUSIC, SFX, MIX, SUBS, CLIPS, EXP
     d.mkdir(parents=True, exist_ok=True)
 
 FPS = int(os.environ.get("MYTHOS_FPS", "24"))
-RENDER_SAMPLES = int(os.environ.get("MYTHOS_RENDER_SAMPLES", "4"))
-RENDER_W, RENDER_H = (int(x) for x in os.environ.get("MYTHOS_RENDER_RES", "512x288").split("x"))
-SCENE_FRAMES = int(os.environ.get("MYTHOS_SCENE_FRAMES", "6"))
+RENDER_SAMPLES = int(os.environ.get("MYTHOS_RENDER_SAMPLES", "16"))
+RENDER_W, RENDER_H = (int(x) for x in os.environ.get("MYTHOS_RENDER_RES", "640x360").split("x"))
+SCENE_FRAMES = int(os.environ.get("MYTHOS_SCENE_FRAMES", "8"))
 QC_THRESHOLD = float(os.environ.get("MYTHOS_QC_THRESHOLD", "70"))
